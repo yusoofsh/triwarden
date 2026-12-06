@@ -13,7 +13,10 @@
   <a href="README.md">English</a> · 繁體中文 · <a href="README.zh-HK.md">粵語</a> ·
   <a href="README.zh-Hans.md">简体中文</a> · <a href="README.ja.md">日本語</a> ·
   <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> ·
-  <a href="README.es.md">Español</a>
+  <a href="README.es.md">Español</a> ·
+  <a href="README.de.md">Deutsch</a> ·
+  <a href="README.tr.md">Türkçe</a>
+  <a href="README.de.md">Deutsch</a> · <a href="README.pl.md">Polski</a>
 </p>
 
 <p align="center">
@@ -31,7 +34,7 @@
   <img src="promo/public/shots/vault-dark.png" width="820" alt="Triwarden 深色主題密碼庫畫面">
 </p>
 
-> 本翻譯已於 2026 年 11 月 6 日與[英文 README](README.md)同步；英文版保留完整的功能與技術細節。
+> 本翻譯已於 2026 年 11 月 22 日與[英文 README](README.md)同步；英文版保留完整的功能與技術細節。
 
 > **狀態：**目前仍是早期版本（0.x）。Triwarden 已可連接真實的 Vaultwarden 與 Bitwarden 帳戶，
 > 並完成兩者的相容性測試；在 1.0 推出前，仍建議保留您原本使用的客戶端。畫面截圖使用內建示範密碼庫。
@@ -55,13 +58,13 @@ brew install --cask sinhong2011/tap/triwarden
 
 **離線使用：**您可以解鎖並查看已加密儲存在這部 Mac 上的密碼庫。新增、編輯、匯入與刪除項目時必須連線到伺服器；變更不會排隊等待稍後上傳。
 
-**官方版本與付費授權：**個人使用可永久免費使用所有功能。使用官方版本管理工作帳戶時，每位使用者需要一組一次性付費授權；一組授權涵蓋該使用者的所有 Mac。詳情請參閱[付費授權條款](docs/LICENSE-TERMS.md)。
+**官方版本與付費授權：**個人使用無需付費授權，即可永久使用所有功能。約 30 天後，未註冊的官方版本可能會在啟動時顯示購買提醒，最多每週一次；一次性付費授權可移除提醒，並涵蓋該使用者的所有 Mac。使用官方版本管理工作帳戶時，每位使用者需要一組付費授權。詳情請參閱[付費授權條款](docs/LICENSE-TERMS.md)。
 
 ## 功能
 
 **原生密碼庫體驗**
 
-- 管理登入資料、安全筆記、信用卡、身分資料與 SSH 金鑰，並支援資料夾、收藏、自訂欄位、附件、封存區及垃圾桶。
+- 管理登入資料、安全筆記、信用卡、身分資料、SSH 金鑰、銀行帳戶、駕照與護照，並支援資料夾、收藏、自訂欄位、附件、封存區及垃圾桶。
 - 同時使用多個 Vaultwarden 或 Bitwarden 帳戶，包括共享密碼庫與集合；透過 WebSocket 即時同步。支援密碼、雙重驗證與單一登入（SSO）。
 - 搜尋所有密碼庫，以類型、資料夾、收藏、一次性密碼、通行密鑰及 Watchtower 問題篩選結果。
 - 在項目編輯器中新增、下載或移除附件；從目前瀏覽器分頁新增登入資料時，自動預填網站資訊。
@@ -70,15 +73,15 @@ brew install --cask sinhong2011/tap/triwarden
 
 - 在任何 App 中使用指令面板尋找項目、複製資料或自動輸入使用者名稱與密碼。
 - 自訂全域快速鍵，從選單列面板查看相關登入資料、一次性密碼及密碼產生器。
-- Safari、Chrome、Edge、Brave 與 Firefox 的瀏覽器擴充功能可在 App 內核准後填寫及儲存登入資料。通行密鑰登入使用 macOS 系統自動填寫；瀏覽器擴充功能目前尚未處理通行密鑰登入。
+- 瀏覽器擴充功能可在 App 內核准後填寫及儲存登入資料，支援 Safari、Chrome、Edge、Brave、Arc 與 Firefox，以及 Vivaldi、Opera、Helium、Zen、LibreWolf 等大多數以 Chromium 或 Firefox 為基礎的瀏覽器（在設定中連接）。在註冊表單上，它會建議高強度密碼與你的電子郵件或私人地址（`you+tag@`），並在頁面內詢問「要儲存此登入資料嗎？」。通行密鑰登入使用 macOS 系統自動填寫；瀏覽器擴充功能目前尚未處理通行密鑰登入。
 
 **macOS 整合與安全工具**
 
 - 系統自動填寫支援密碼、通行密鑰與一次性密碼；可使用 Touch ID 或 PIN 解鎖。
 - 已複製的機密資料會自動從剪貼簿清除；SSH agent 可使用密碼庫中的 SSH 金鑰簽署 Git 提交。
 - 可在螢幕分享、錄影與截圖時隱藏 Triwarden；自架伺服器可使用私人 CA 與 Cloudflare Access 等額外請求標頭。
-- Watchtower 會找出弱密碼、重複使用、外洩及不安全的密碼，並提示尚未啟用雙重驗證的網站。
-- 支援雙重驗證、裝置管理、緊急存取、Send、密碼與使用者名稱產生器，以及多種匯入／匯出格式。
+- Watchtower 會找出弱密碼、重複使用、外洩及不安全的密碼，並提示尚未啟用雙重驗證的網站。重複使用的密碼可依引導整理：選出要保留的登入資料，再變更或刪除其餘項目。
+- 支援雙重驗證、裝置管理、緊急存取、Send、密碼與使用者名稱產生器，以及多種匯入／匯出格式；也可匯出為受密碼保護的 KeePass（.kdbx）資料庫，以 KeePassXC、KeePassium 與 Strongbox 開啟。
 
 完整功能與限制請參閱[英文 README](README.md)及[產品路線圖](docs/ROADMAP.md)。
 
@@ -119,7 +122,7 @@ make run
 
 您的主密碼與金鑰不會離開這部 Mac；伺服器只會收到加密資料。詳情與漏洞回報方式請參閱 [SECURITY.md](SECURITY.md)。
 
-Triwarden 提供 VoiceOver 標籤、鍵盤快速鍵、增加對比與減少動態效果支援。App 支援 English、繁體中文、粵語、简体中文、日本語、한국어、Français、Español 及ไทย；已知限制請參閱 [ACCESSIBILITY.md](ACCESSIBILITY.md)。
+Triwarden 提供 VoiceOver 標籤、鍵盤快速鍵、增加對比與減少動態效果支援。App 支援 English、Deutsch、繁體中文、粵語、简体中文、日本語、한국어、Français、Español、Polski 及ไทย；已知限制請參閱 [ACCESSIBILITY.md](ACCESSIBILITY.md)。
 
 ## 支援與貢獻
 

@@ -407,6 +407,8 @@ struct VaultView: View {
         .sheet(isPresented: Binding(get: { model.renamingFolder != nil }, set: { if !$0 { model.renamingFolder = nil } })) {
             if let path = model.renamingFolder { RenameFolderSheet(path: path) }
         }
+        // Its own modifier: inline, this chain is past the compiler's type-check budget on CI (Xcode 26).
+        .modifier(FolderFocusReset(section: $section))
         // A renamed folder that's open in the sidebar stays open under its new name.
         .onChange(of: model.renamedFolder?.new) {
             guard let rename = model.renamedFolder, case .folder(let open) = section,
@@ -497,15 +499,18 @@ enum SidebarSelection: Hashable {
 }
 
 enum VaultSection: Hashable, CaseIterable {
-    case all, favorites, logins, passkeys, cards, identities, notes, apiKeys, sshKeys, archive, trash
+    case all, favorites, logins, passkeys, cards, identities, documents, notes, apiKeys, sshKeys
+    case archive, trash
 
-    /// Shown nested under All Items: narrower views of the same items.
-    static let underAll: [VaultSection] = [.favorites, .logins, .passkeys, .cards, .identities, .notes, .apiKeys, .sshKeys]
+    /// Shown nested under All Items: narrower views of the same items. Documents (bank accounts, driver's licences,
+    /// passports) shows once the vault holds one (`showsNavigation`); new ones are made from the + menu.
+    static let underAll: [VaultSection] = [.favorites, .logins, .passkeys, .cards, .identities, .documents, .notes, .apiKeys, .sshKeys]
 
     var title: LocalizedStringKey {
         switch self {
         case .all: "All Items"; case .favorites: "Favorites"; case .logins: "Logins"; case .passkeys: "Passkeys"
         case .sshKeys: "SSH Keys"; case .cards: "Cards"; case .identities: "Identities"; case .notes: "Secure Notes"
+        case .documents: "sidebar.documents"
         case .apiKeys: "API Keys"
         case .archive: "Archive"; case .trash: "Trash"
         }
@@ -515,6 +520,7 @@ enum VaultSection: Hashable, CaseIterable {
         switch self {
         case .all: "square.grid.2x2"; case .favorites: "star"; case .logins: "key"; case .passkeys: "person.badge.key"
         case .sshKeys: "terminal"; case .cards: "creditcard"; case .identities: "person.crop.rectangle"; case .notes: "note.text"
+        case .documents: "person.text.rectangle"
         case .apiKeys: "key.horizontal"
         case .archive: "archivebox"; case .trash: "trash"
         }
@@ -535,6 +541,7 @@ enum VaultSection: Hashable, CaseIterable {
         case .sshKeys: return item.kind == .sshKey
         case .cards: return item.kind == .card
         case .identities: return item.kind == .identity
+        case .documents: return item.kind.isDocument
         case .notes: return item.kind == .note
         case .apiKeys: return item.isAPIKey
         }
@@ -614,7 +621,7 @@ private struct Sidebar: View {
             }
         }
         list += [SidebarSelection.sends, .codes, .generator, .toolLaunches, .access, .watchtower].filter { model.showsNavigation($0) }.map { SidebarEntry(destination: $0) }
-        let folders = FolderNode.tree(model.folders)
+        let folders = FolderNode.tree(model.visibleFolders)
         list.append(SidebarEntry(destination: .folders, expanded: folders.isEmpty ? nil : $foldersExpanded))
         if !folders.isEmpty, foldersExpanded { own(folders, parent: .folders, into: &list) }
         list += [SidebarEntry(destination: .section(.archive)), SidebarEntry(destination: .section(.trash))]
@@ -680,7 +687,7 @@ private struct Sidebar: View {
     // MARK: Rows
 
     var body: some View {
-        let folders = FolderNode.tree(model.folders)
+        let folders = FolderNode.tree(model.visibleFolders)
         // The vault shown, worked out once for every row's count (with a vault filter on, it's a filtered copy).
         let items = model.vaultItems
         let count = { (selection: SidebarSelection) in Self.count(selection, in: items) }
@@ -1109,40 +1116,6 @@ private struct SyncStatusText: View {
 
 // MARK: Folders
 
-/// A folder in the sidebar tree. "Work/Servers" nests under "Work"; parents without a real folder are virtual.
-struct FolderNode: Identifiable, Hashable {
-    var id: String { path }
-    let path: String
-    let name: String
-    var folderIds: [String] = []
-    var children: [FolderNode] = []
-
-    static func tree(_ folders: [Grouping]) -> [FolderNode] {
-        var roots: [FolderNode] = []
-        for folder in folders {
-            let parts = folder.name.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            guard !parts.isEmpty else { continue }
-            insert(parts[...], prefix: "", folderId: folder.id, into: &roots)
-        }
-        return sorted(roots)
-    }
-
-    private static func insert(_ parts: ArraySlice<String>, prefix: String, folderId: String, into nodes: inout [FolderNode]) {
-        guard let head = parts.first else { return }
-        let path = prefix.isEmpty ? head : prefix + "/" + head
-        var index = nodes.firstIndex { $0.path == path }
-        if index == nil { nodes.append(FolderNode(path: path, name: head)); index = nodes.count - 1 }
-        if parts.count == 1 { nodes[index!].folderIds.append(folderId) } else {
-            insert(parts.dropFirst(), prefix: path, folderId: folderId, into: &nodes[index!].children)
-        }
-    }
-
-    private static func sorted(_ nodes: [FolderNode]) -> [FolderNode] {
-        nodes.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            .map { var n = $0; n.children = sorted(n.children); return n }
-    }
-}
-
 /// A shared vault in the sidebar: its name (all of its items), with its shared folders under it, and what you can do
 /// with it on a right-click.
 private struct SharedVaultRow: View {
@@ -1320,6 +1293,9 @@ private struct NewItemButton: View {
             ActionMenuEntry(title: String(localized: "New Card"), symbol: "creditcard", shortcut: "⌥⌘B") { model.beginEditing(EditRequest(mode: .create(.card))) },
             ActionMenuEntry(title: String(localized: "New Identity"), symbol: "person.crop.rectangle", shortcut: "⌥⌘I") { model.beginEditing(EditRequest(mode: .create(.identity))) },
             ActionMenuEntry(title: String(localized: "New SSH Key"), symbol: "terminal", shortcut: "⌥⌘K") { model.beginEditing(EditRequest(mode: .create(.sshKey))) },
+            ActionMenuEntry(title: String(localized: "New Bank Account"), symbol: "building.columns") { model.beginEditing(EditRequest(mode: .create(.bankAccount))) },
+            ActionMenuEntry(title: String(localized: "New Driver's Licence"), symbol: "car") { model.beginEditing(EditRequest(mode: .create(.driversLicense))) },
+            ActionMenuEntry(title: String(localized: "New Passport"), symbol: "globe.americas") { model.beginEditing(EditRequest(mode: .create(.passport))) },
             ActionMenuEntry(title: String(localized: "New Send"), symbol: "paperplane", shortcut: "⌥⌘S") { model.composeNewSend() },
             ActionMenuEntry(title: String(localized: "New Folder…"), symbol: "folder.badge.plus", shortcut: "⌥⌘N") { model.promptNewFolder() },
             ActionMenuEntry(title: String(localized: "Import…"), symbol: "square.and.arrow.down", shortcut: "⇧⌘I", enabled: !model.sessions.isEmpty) { model.beginImport() }
@@ -2830,6 +2806,24 @@ struct WindowCentered: ViewModifier {
 }
 
 struct ItemDetail: View {
+    /// The item's type for the details block: what the user saved it as, in plain words.
+    private var itemType: (label: String, symbol: String) {
+        if item.isAPIKey && model.showsAPIKeyTools { return (String(localized: "API Key"), "key.horizontal") }
+        let base: (String, String) = switch item.kind {
+        case .unsupported: (String(localized: "Unsupported item"), "questionmark.square")
+        case .login: (String(localized: "Login"), "key")
+        case .note: (String(localized: "Secure Note"), "note.text")
+        case .card: (String(localized: "Card"), "creditcard")
+        case .identity: (String(localized: "Identity"), "person.crop.rectangle")
+        case .sshKey: (String(localized: "SSH Key"), "terminal")
+        case .bankAccount: (String(localized: "Bank Account"), "building.columns")
+        case .driversLicense: (String(localized: "Driver's Licence"), "car")
+        case .passport: (String(localized: "Passport"), "globe.americas")
+        }
+        guard item.kind == .login, !item.passkeys.isEmpty else { return base }
+        return (base.0 + " · " + String(localized: "Passkey"), base.1)
+    }
+
     /// The cards' inset from the list (on the right they run to the pane's edge, like the header and footer).
     static let detailInset: CGFloat = 18
     @Environment(\.showsDetailToolbar) private var showsToolbar
@@ -3051,6 +3045,10 @@ struct ItemDetail: View {
                             .overlay(alignment: .top) {
                                 if index > 0 { Divider().opacity(0.6).padding(.leading, 16) }
                             }
+                    }
+                    // What kind of item this is, in plain words (Login, Card, API Key…), plus Passkey when a login has one.
+                    DetailRow(symbol: itemType.symbol, title: "Type") {
+                        Text(verbatim: itemType.label).fontWeight(.medium).foregroundStyle(.primary.opacity(0.75))
                     }
                     // Which vault it's in: the same names as the sidebar's Vaults (My vault, or a shared vault › its folders).
                     if item.organizationId == nil {
@@ -4003,7 +4001,7 @@ struct RenameFolderSheet: View {
 
     private var current: String { path.split(separator: "/").last.map(String.init) ?? path }
     private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
-    private var hasSubfolders: Bool { model.folders.contains { $0.name.hasPrefix(path + "/") } }
+    private var hasSubfolders: Bool { model.visibleFolders.contains { $0.name.hasPrefix(path + "/") } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -4808,3 +4806,16 @@ private struct APIKeyNavigation: ViewModifier {
     }
 }
 
+/// Another account in focus: an open folder it doesn't have isn't in the sidebar any more, so go back to All Items.
+private struct FolderFocusReset: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var section: SidebarSelection
+
+    func body(content: Content) -> some View {
+        content.onChange(of: model.focusedAccountID) {
+            guard case .folder(let open) = section,
+                  !FolderScope.containsPath(open, in: model.visibleFolders) else { return }
+            section = .section(.all)
+        }
+    }
+}

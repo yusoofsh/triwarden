@@ -55,7 +55,15 @@ with `completeUntilFirstUserAuthentication` file protection, and both the app an
   `ssh-allowlist.json`: it survives lock and quit, and while the vault is unlocked those apps sign with no
   further prompt. Every request is appended to `ssh-access-log.json` in the
   App Group container (newest 200; app, tool, path, key name, outcome; no key material and no signed payload).
-  Keys are only available while their account is unlocked.
+  Private keys are only available while their account is unlocked. So that `ssh` and `git` can still ask
+  while the vault is locked, the agent remembers each key's public key, name and account in
+  `agent-public-keys.json` next to the socket (public keys only; removed when the agent is turned off or the
+  account signs out). A signature for a locked account brings the vault window forward with a line naming
+  the app and key, and posts a notification; the request waits up to 60 seconds for unlock, and Cancel or the
+  deadline refuses it (logged as denied or "Vault locked"). After unlock the usual approval still appears.
+  Because unlocking for that request already proved the owner, allowing it within 90 seconds of the unlock
+  skips the second Touch ID / password prompt; Always still asks, since it outlives the unlock. A key that
+  changed or was removed while waiting does not sign: the agent only signs with the exact public key asked for.
 - **`tw` command line** (off by default) talks to the app over a `0600` socket in the App Group container.
   Status, generate and lock work without approval. Listing or reading anything needs the vault unlocked and
   Touch ID or the Mac password, with a prompt that names the calling program. Secrets go to stdout only,
@@ -72,6 +80,12 @@ with `completeUntilFirstUserAuthentication` file protection, and both the app an
   stores nothing and holds no keys. The page URL comes from the browser, not the page. Suggestions are names
   and usernames for that site only, and only our own bundled binaries may ask for them. Filling needs Touch ID
   and only fills a login on its own site. Saving or updating a login always asks you in the app first.
+  To remember a "Sign in with Google/Apple/…", it notes which provider button you clicked and, on the provider's own
+  sign-in page, reads only that page's address (to learn which site asked) and the email of the Google account row you
+  click — never a field's value. That note stays in the browser's session storage for at most 10 minutes; only when you
+  come back to the site does the app ask whether to keep it, as a "Sign in with" text field on a login with no password.
+  Providers outside a fixed list (Google, Apple, Microsoft, GitHub, Facebook, X, Amazon, Discord, Slack, LinkedIn,
+  GitLab, Twitch) are refused by the app.
 - **Shortcuts / Spotlight actions** only expose item names and usernames. Copying a password or a code works
   only while unlocked, and passwords go through the same concealed, auto-clearing clipboard.
 - **Updates** are off by default. A manual check, or daily checks after you enable them, reads the signed Sparkle
@@ -87,6 +101,10 @@ with `completeUntilFirstUserAuthentication` file protection, and both the app an
   Only shared metadata is shown; their payload is not interpreted as credentials or exposed as custom fields.
   The encrypted cache and raw cipher retain their data. Editing, cloning, attachments, moving, archiving,
   deleting and other item writes are blocked, including batches containing an unsupported item.
+- **Bank accounts, driver's licences and passports** (Bitwarden types 6–8) are never offered to AutoFill, the
+  browser extension or Auto-Type; their values can only be revealed and copied. Account, PIN, IBAN, licence,
+  passport and national ID numbers stay masked until revealed, and properties a newer server adds are kept and
+  shown masked.
 
 ## Import and export
 

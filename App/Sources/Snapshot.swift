@@ -403,6 +403,37 @@ enum Snapshot {
         vault.setPreviewAccounts([SavedAccount(id: "demo", email: "alex@example.com", serverKind: "selfHosted",
                                                serverURL: "https://vault.home.arpa", kdf: .pbkdf2(iterations: 600_000),
                                                protectedUserKey: "")])
+        // The sidebar's Types group open, with a bank account, a licence and a passport in the vault: they
+        // gather under Documents, which is selected. A model of its own, so the README's vault renders stay as they are.
+        if wanted(dir.appending(path: "vault-documents-light.png")) || wanted(dir.appending(path: "vault-documents-dark.png")) {
+            let documents = AppModel()
+            documents.phase = .vault
+            documents.items = (vault.items + documentSamples.map { item in
+                var item = item
+                item.revised = Date(timeIntervalSince1970: 1_791_123_456)
+                item.created = Date(timeIntervalSince1970: 1_748_500_000)
+                return item
+            }).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            documents.previewUnlocked = true
+            documents.setPreviewAccounts([SavedAccount(id: "demo", email: "alex@example.com", serverKind: "selfHosted",
+                                                       serverURL: "https://vault.home.arpa", kdf: .pbkdf2(iterations: 600_000),
+                                                       protectedUserKey: "")])
+            let typesKey = "sidebarTypesExpanded"
+            let savedTypes = UserDefaults.standard.object(forKey: typesKey)
+            UserDefaults.standard.set(true, forKey: typesKey)
+            for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                documents.requestedSection = nil
+                documents.selectedID = documentSamples.first { $0.kind == .bankAccount }?.id
+                // All Items first (a bank account open), then Documents: a section is picked by a change.
+                renderWindow(VaultView().environment(documents).tint(.brand), size: CGSize(width: 1180, height: 900),
+                             appearance: appearance, to: dir.appending(path: "vault-documents-all-\(name).png"),
+                             thenChange: {
+                                 documents.requestedSection = .section(.documents)
+                                 documents.selectedID = documentSamples.first { $0.kind == .passport }?.id
+                             }, to: dir.appending(path: "vault-documents-\(name).png"))
+            }
+            UserDefaults.standard.set(savedTypes, forKey: typesKey)
+        }
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             render(desktop(VaultView().environment(vault).tint(.brand), dark: name == "dark"),
                    size: CGSize(width: 1180, height: 760), appearance: appearance,
@@ -426,6 +457,13 @@ enum Snapshot {
             vault.beginEditing(EditRequest(mode: .create(.sshKey)))
             renderWindow(VaultView().environment(vault).tint(.brand), size: CGSize(width: 1180, height: 760),
                          appearance: appearance, to: dir.appending(path: "window-new-item-\(name).png"))
+            vault.closeNewItemForm()
+            // The Generator's "Save as SSH Key…": the new item opens with the key filled in.
+            let generated = SSHKeyPair.generateEd25519(comment: "you@laptop")
+            vault.beginEditing(EditRequest(mode: .create(.sshKey), prefill: EditItemSheet.Prefill(name: "you@laptop", properties: [
+                "privateKey": generated.privateKey, "publicKey": generated.publicKey, "keyFingerprint": generated.fingerprint])))
+            renderWindow(VaultView().environment(vault).tint(.brand), size: CGSize(width: 1180, height: 760),
+                         appearance: appearance, to: dir.appending(path: "window-new-ssh-from-generator-\(name).png"))
             vault.closeNewItemForm()
             vault.selectedID = selected
             for (page, slug) in [(SidebarSelection.codes, "codes"), (.generator, "generator"), (.watchtower, "watchtower")] {
@@ -692,6 +730,17 @@ enum Snapshot {
             render(EditItemSheet(mode: .create(.sshKey)).environment(vault).tint(.brand),
                    size: CGSize(width: 580, height: 700), appearance: appearance,
                    to: dir.appending(path: "edit-ssh-\(name).png"))
+            // Bitwarden's document types: the edit form (secrets masked) and the detail they make.
+            for document in documentSamples {
+                let slug = switch document.kind { case .bankAccount: "bank"; case .driversLicense: "license"; default: "passport" }
+                // The panel form grows to its content, so every field (and Other details) is in the picture.
+                render(EditItemSheet(mode: .edit(document), inPanel: true).environment(vault).tint(.brand),
+                       size: CGSize(width: 580, height: 1500), appearance: appearance,
+                       to: dir.appending(path: "edit-\(slug)-\(name).png"))
+                render(ItemDetail(item: document).environment(vault).tint(.brand).background(Color.windowBase),
+                       size: CGSize(width: 560, height: 1700), appearance: appearance,
+                       to: dir.appending(path: "detail-\(slug)-\(name).png"))
+            }
             render(VStack(spacing: 14) {
                        FolderCascader(folders: vault.folders, selection: .constant(nil), create: { _ in nil }, newFolderIn: .constant(""))
                        FolderCascader(folders: vault.folders, selection: .constant(nil), create: { _ in nil }, newFolderIn: .constant("Work/Dev"))
@@ -720,6 +769,17 @@ enum Snapshot {
                        size: size, appearance: appearance,
                        to: dir.appending(path: "generator\(label)-\(name).png"))
             }
+            // PIN and SSH key modes (the mode is the saved choice the page reads).
+            let savedMode = UserDefaults.standard.string(forKey: "generatorMode")
+            for mode in [GeneratorView.Mode.pin, .ssh] {
+                UserDefaults.standard.set(mode.rawValue, forKey: "generatorMode")
+                render(desktop(GeometryReader { geo in
+                    ScrollView { GeneratorView().padding(28).frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top) }
+                }.environment(vault).tint(.brand), dark: name == "dark"),
+                       size: CGSize(width: 1120, height: 760), appearance: appearance,
+                       to: dir.appending(path: "generator-\(mode.rawValue)-\(name).png"))
+            }
+            UserDefaults.standard.set(savedMode, forKey: "generatorMode")
         }
         vault.sends = [
             SendItem(id: "s1", accountId: "", accessId: "a1", kind: .text, name: "Wi-Fi for guests", notes: nil,
@@ -804,9 +864,18 @@ enum Snapshot {
             locked.domains = ["github.com"]
             locked.email = "alex@example.com"
             locked.touchIDEnabled = true
+            locked.pinEnabled = false
             locked.hasAccount = true
             render(AutoFillView(state: locked).background(Color.windowBase), size: CGSize(width: 440, height: 520),
                    appearance: appearance, to: dir.appending(path: "autofill-locked-\(name).png"))
+            let lockedPIN = AutoFillState()
+            lockedPIN.domains = ["github.com"]
+            lockedPIN.email = "alex@example.com"
+            lockedPIN.touchIDEnabled = true
+            lockedPIN.pinEnabled = true
+            lockedPIN.hasAccount = true
+            render(AutoFillView(state: lockedPIN).background(Color.windowBase), size: CGSize(width: 440, height: 520),
+                   appearance: appearance, to: dir.appending(path: "autofill-locked-pin-\(name).png"))
             let open = AutoFillState()
             open.domains = ["github.com"]
             open.items = demoItems.filter { $0.kind == .login }
@@ -833,13 +902,20 @@ enum Snapshot {
                           password: twice.password, totp: nil, notes: nil, favorite: false)
         var old = demoItems[0]
         old.created = Calendar.current.date(byAdding: .year, value: -4, to: .now)
-        vault.items = vault.items.map { $0.id == expiring.id ? expiring : $0.id == old.id ? old : $0 } + [twice]
+        // Reused: the NAS shares its password with a router, kept on the NAS, so the group shows its next step.
+        let nas = demoItems.first { $0.id == "4" }!
+        var router = VaultItem(id: "reuse-router", accountId: nas.accountId, name: "Home Router", username: "admin",
+                               host: "router.example.net", password: nas.password, totp: nil, notes: nil, favorite: false)
+        router.reuseCount = 1
+        vault.items = vault.items.map { $0.id == expiring.id ? expiring : $0.id == old.id ? old : $0 } + [twice, router]
+        vault.reuseKeepers = [nas.id]
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             render(desktop(WatchtowerView(onOpen: { _ in }).environment(vault).tint(.brand), dark: name == "dark"),
                    size: CGSize(width: 820, height: 1400), appearance: appearance,
                    to: dir.appending(path: "watchtower-\(name).png"))
         }
         vault.items = demoVault
+        vault.reuseKeepers = []
         vault.breachCounts = nil
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             render(LargeTypeView(text: "m7Kq#vR2!tLp 0O1lI|"), size: CGSize(width: 1000, height: 420), appearance: appearance,
@@ -934,6 +1010,23 @@ enum Snapshot {
                        size: CGSize(width: 620, height: 620), appearance: appearance,
                        to: dir.appending(path: "settings-account-\(account.id)-\(name).png"))
             }
+            // Sites that share sign-ins: your own groups (one still needs a second site), and the built-in ones.
+            let domainRules = DomainRules(custom: [["apple.com", "icloud.com", "me.com"], ["northwind.example", "northwind-login.example"],
+                                                   ["intranet.example"]],
+                                          builtIn: [
+                .init(type: 0, domains: ["google.com", "youtube.com", "gmail.com", "google.co.uk", "google.de"], excluded: false),
+                .init(type: 1, domains: ["apple.com", "icloud.com"], excluded: true),
+                .init(type: 2, domains: ["microsoft.com", "live.com", "outlook.com", "office.com", "xbox.com", "skype.com"], excluded: false),
+                .init(type: 3, domains: ["amazon.com", "amazon.co.uk", "amazon.de"], excluded: false),
+            ])
+            for tab in [EquivalentDomainsSheet.Tab.own, .builtIn] {
+                render(EquivalentDomainsSheet(session: nil, preview: domainRules, tab: tab).environment(people).tint(.controlTint),
+                       size: CGSize(width: 560, height: 600), appearance: appearance,
+                       to: dir.appending(path: "settings-domains-\(tab == .own ? "own" : "builtin")-\(name).png"))
+            }
+            render(EquivalentDomainsSheet(session: nil, preview: DomainRules(custom: [], builtIn: [])).environment(people).tint(.controlTint),
+                   size: CGSize(width: 560, height: 600), appearance: appearance,
+                   to: dir.appending(path: "settings-domains-empty-\(name).png"))
         }
         print(dir.path)
         exit(0)
@@ -967,6 +1060,35 @@ enum Snapshot {
         p.waitUntilExit()
         return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }
+
+    /// One of each document type, filled in, for the edit and detail renders (kept out of `demoItems`, which the
+    /// README's vault screenshots use).
+    static let documentSamples: [VaultItem] = {
+        let samples: [(VaultItem.Kind, String, [String: String])] = [
+            (.bankAccount, "Everyday checking", ["bankName": "Maple Credit Union", "nameOnAccount": "Alex Chen", "accountType": "Checking",
+                                                "accountNumber": "004417720193", "routingNumber": "121000358", "branchNumber": "0042",
+                                                "swiftCode": "MCUSUS6S", "iban": "US12 MCUS 0044 1772 0193", "pin": "4821",
+                                                "bankContactPhone": "+1 800 555 0199"]),
+            (.driversLicense, "Driver's licence", ["firstName": "Alex", "middleName": "J.", "lastName": "Chen", "dateOfBirth": "1990-04-12",
+                                                   "licenseNumber": "D4410228", "issuingCountry": "United States", "issuingState": "CA",
+                                                   "licenseClass": "C", "issueDate": "2022-05-01", "issuingAuthority": "California DMV",
+                                                   "expirationDate": "2027-04-12"]),
+            (.passport, "Passport", ["givenName": "Alex", "surname": "Chen", "dateOfBirth": "1990-04-12", "sex": "X",
+                                     "birthPlace": "San Francisco", "nationality": "United States", "passportNumber": "X48210093",
+                                     "passportType": "P", "issuingCountry": "United States",
+                                     "issuingAuthority": "U.S. Department of State", "issueDate": "2021-03-02",
+                                     "expirationDate": "2031-03-01", "nationalIdentificationNumber": "123-45-6789",
+                                     "visaPages": "52"]),
+        ]
+        return samples.enumerated().map { index, sample in
+            var item = VaultItem(id: "doc\(index)", accountId: "demo", kind: sample.0, name: sample.1, username: nil, host: nil,
+                                 password: nil, totp: nil, notes: index == 2 ? "Renew six months before travel." : nil, favorite: false)
+            item.setDocumentProperties(sample.2)
+            item.folderId = "f-personal"
+            item.folderName = "Personal"
+            return item
+        }
+    }()
 
     static let demoItems: [VaultItem] = [
         VaultItem(id: "1", name: "Cloudflare", username: "ops@northwind.example", host: "dash.cloudflare.com",
@@ -1084,7 +1206,7 @@ enum Snapshot {
         return create(.null, 1 << 3, UInt32(window.windowNumber), (1 << 0) | (1 << 3))?.takeRetainedValue()
     }
 
-    private static func render(_ view: some View, size: CGSize, appearance: NSAppearance.Name, to url: URL) {
+    static func render(_ view: some View, size: CGSize, appearance: NSAppearance.Name, to url: URL) {
         guard wanted(url) else { return }
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
@@ -1368,6 +1490,46 @@ enum SelfTest {
                   && !eq.matches(itemHost: "github.com", site: "gitlab.com"),
                   "equivalent domains from the server (\(eq.groups.count) groups)")
 
+            // Sites that share sign-ins, saved as Settings saves them: your own group and a turned-off built-in group
+            // reach matching (vault, palette, browser extension) as soon as Save returns. Then the rules go back.
+            _ = await model.createItem(.login, edit: CipherEdit(name: "Selftest shared sign-in", username: "kurimanju",
+                                                                password: "s3cret-shared", uri: "https://login.selftest-shop.example"))
+            if let login = model.items.first(where: { $0.name == "Selftest shared sign-in" }),
+               let session = model.session(for: login.accountId) {
+                var original: DomainRules?
+                do {
+                    let rules = try await session.domainRules()
+                    original = rules
+                    let google = rules.builtIn.first { !$0.excluded && $0.domains.contains("google.com") }
+                    var edited = rules
+                    edited.custom.append(["https://www.Selftest-Shop.example/login", "selftest-market.example"])
+                    for i in edited.builtIn.indices where edited.builtIn[i].type == google?.type { edited.builtIn[i].excluded = true }
+                    let synced = try await session.saveDomainRules(edited)
+                    let own = session.equivalents
+                    check(synced && own.matches(itemHost: "login.selftest-shop.example", site: "selftest-market.example")
+                          && google != nil && !own.matches(itemHost: "accounts.google.com", site: "youtube.com"),
+                          "saved domain rules reach matching at once (own group on, built-in Google group off)")
+                    let browser = CLIBridge.logins(for: "www.selftest-market.example", in: model.items, equivalents: model.equivalentDomains)
+                    check(browser.contains { $0.id == login.id }
+                          && CLIBridge.logins(for: "www.selftest-market.example", in: model.items).allSatisfy { $0.id != login.id },
+                          "browser extension offers the login on the other site of a saved group")
+                    check(EquivalentDomains.none.matches(itemHost: "selftest-shop.example", site: "selftest-shop.example")
+                          && !session.equivalents.matches(itemHost: "selftest-shop.example", site: "unrelated.example"),
+                          "saved group doesn't reach unrelated sites")
+                    try await session.saveDomainRules(rules)
+                    original = nil
+                    check(session.equivalents.matches(itemHost: "accounts.google.com", site: "youtube.com")
+                          && !session.equivalents.matches(itemHost: "login.selftest-shop.example", site: "selftest-market.example"),
+                          "domain rules restored")
+                } catch {
+                    check(false, "save domain rules: \(error)")
+                }
+                if let original { _ = try? await session.saveDomainRules(original) }
+                await model.deleteForever(login)
+            } else {
+                check(false, "save domain rules: test login not created")
+            }
+
             // Organizations: move a personal item in (re-encrypted with the organization key), change its collections.
             if let org = model.organizations.first, let collection = org.children.first {
                 _ = await model.createItem(.login, edit: CipherEdit(name: "Selftest share", username: "kurimanju", password: "s3cret-share",
@@ -1465,6 +1627,37 @@ enum SelfTest {
                 let identity = model.items.first { $0.name == "Selftest identity" }
                 check(identity?.properties["passportNumber"] == "X1234567" && identity?.username == "Hachiware", "create identity")
                 if let identity { await model.deleteForever(identity) }
+
+                // Bitwarden's document types (6–8), on servers that store them: created, shown, edited, filtered.
+                let documents: [(AppModel.NewItemKind, VaultSection, SearchFilters.ItemType, [String: String], String, String)] = [
+                    (.bankAccount, .documents, .bankAccount, ["bankName": "Pochi Bank", "accountNumber": "004417720193", "iban": "GB82 WEST 1234"],
+                     "Pochi Bank", "accountNumber"),
+                    (.driversLicense, .documents, .driversLicense, ["firstName": "Usagi", "lastName": "Ura", "issuingState": "Tokyo",
+                                                                          "licenseNumber": "D4410228"], "Usagi Ura, Tokyo", "licenseNumber"),
+                    (.passport, .documents, .passport, ["givenName": "Usagi", "surname": "Ura", "issuingCountry": "Japan",
+                                                        "passportNumber": "TR1234567"], "Usagi Ura, Japan", "passportNumber"),
+                ]
+                for (kind, section, filterType, properties, subtitle, secretKey) in documents {
+                    var edit = CipherEdit(name: "Selftest \(kind)")
+                    edit.properties = properties
+                    let ok = await model.createItem(kind, edit: edit)
+                    let made = model.items.first { $0.name == "Selftest \(kind)" }
+                    check(ok && made?.kind == kind.itemKind && made?.properties == properties && made?.username == subtitle
+                          && made?.fields.contains { $0.value == properties[secretKey] && $0.secret } == true,
+                          "create \(kind): fields, subtitle and masked number")
+                    guard let made else { continue }
+                    check(section.includes(made) && model.showsNavigation(.section(section)) && !VaultSection.identities.includes(made)
+                          && VaultItem.Kind(filterType) == made.kind && made.password == nil && made.websites.isEmpty,
+                          "\(kind) shows under Documents and in its type filter, never as a login")
+                    var change = CipherEdit()
+                    change.properties = [secretKey: "CHANGED-1"]
+                    _ = await model.updateItem(made.id, edit: change)
+                    let after = model.items.first { $0.id == made.id }
+                    var expected = properties; expected[secretKey] = "CHANGED-1"
+                    check(after?.properties == expected, "edit \(kind) keeps the other fields")
+                    await model.deleteForever(after ?? made)
+                }
+
                 let pair = SSHKeyPair.generateEd25519(comment: "selftest")
                 var sshEdit = CipherEdit(name: "Selftest SSH")
                 sshEdit.properties = ["privateKey": pair.privateKey, "publicKey": pair.publicKey, "keyFingerprint": pair.fingerprint]
@@ -2148,6 +2341,44 @@ enum SelfTest {
                 check(ssoAccount != nil && model.session(for: ssoAccount!.id)?.items.isEmpty == false && AccountStore.refreshToken(ssoAccount!.id) != nil,
                       "SSO: vault unlocked, account and session saved")
                 if let ssoAccount { model.logOut(ssoAccount.id) }
+
+                // Two-step after single sign-on (momonga has TOTP): the code goes with the SSO exchange, and a
+                // mistyped one can be retried without signing in at the identity provider again.
+                let twoStepEmail = "momonga@chiikawarden.test"
+                let totp = TOTP(ProcessInfo.processInfo.environment["TRIWARDEN_DEV_TOTP_SECRET"] ?? "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")!
+                model.ssoAuthenticator = { url in try await HeadlessIdP.signIn(url, login: twoStepEmail, password: password) }
+                model.beginAddAccount()
+                model.serverKind = .selfHosted
+                model.serverURL = ssoServer
+                await model.loginWithSSO(identifier: "triwarden")
+                check(model.phase.id == AppModel.Phase.twoFactor(providers: []).id, "SSO two-step: asks for the authenticator code \(model.errorMessage ?? "")")
+                await model.login(password: "", code: "000000")
+                check(model.phase.id == AppModel.Phase.twoFactor(providers: []).id && model.errorMessage != nil,
+                      "SSO two-step: a wrong code is refused and can be retried")
+                await model.login(password: "", code: totp.code())
+                check(model.phase.id == AppModel.Phase.ssoPassword.id && model.email == twoStepEmail,
+                      "SSO two-step: the code completes the same sign-on \(model.errorMessage ?? "")")
+                await model.completeSSO(password: password)
+                let twoStepSession = model.sessions.first { $0.account.email == twoStepEmail }
+                check(model.phase.id == AppModel.Phase.vault.id && twoStepSession != nil, "SSO two-step: vault unlocked")
+                if let twoStepSession { model.logOut(twoStepSession.account.id) }
+
+                // Leaving the code step another way (here Add Account) drops that sign-on: a password login's code
+                // then goes with the password, not to the abandoned SSO exchange.
+                model.beginAddAccount()
+                model.serverKind = .selfHosted
+                model.serverURL = ssoServer
+                await model.loginWithSSO(identifier: "triwarden")
+                model.beginAddAccount()
+                model.serverKind = .selfHosted
+                model.serverURL = ssoServer
+                model.email = twoStepEmail
+                await model.login(password: password)
+                await model.login(password: password, code: totp.code(at: .now.addingTimeInterval(30))) // the next step: this one's code was used
+                let passwordSession = model.sessions.first { $0.account.email == twoStepEmail }
+                check(model.phase.id == AppModel.Phase.vault.id && passwordSession != nil,
+                      "SSO two-step: leaving the code step drops the sign-on; a later password login completes \(model.errorMessage ?? "")")
+                if let passwordSession { model.logOut(passwordSession.account.id) }
                 model.ssoAuthenticator = WebAuthentication.run
             } else {
                 print("SKIP SSO (no SSO server at \(ssoServer))")
@@ -2209,6 +2440,7 @@ enum SelfTest {
             fresh.logOut(firstID)
             check(AccountStore.load(firstID) == nil && AccountStore.refreshToken(firstID) == nil && fresh.phase.id == AppModel.Phase.login.id,
                   "log out erases account and token")
+            for rejection in AppModel.serverRejections { check(false, rejection) }
             print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
             UserDefaults.standard.set(savedFocus, forKey: "accountFocus")
             UserDefaults.standard.set(savedVaultFilter, forKey: "vaultFilter")

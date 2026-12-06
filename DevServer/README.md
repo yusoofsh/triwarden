@@ -9,7 +9,7 @@ A disposable Vaultwarden environment for developing and testing Triwarden. It ru
 | `https://devbox.local:18844` | Vaultwarden **1.30.5**, for older API shapes |
 | `http://devbox.local:18880` | latest, plain HTTP (quick `curl`, app debugging) |
 | `http://<dev ip>:18881` | latest with SSO (OpenID Connect) against dex |
-| `http://<dev ip>:18856/dex` | dex identity provider; user `usagi@chiikawarden.test`, dev password |
+| `http://<dev ip>:18856/dex` | dex identity provider; users `usagi@` and `momonga@chiikawarden.test` (TOTP after sign-on), dev password |
 | `http://devbox.local:18826` | Mailpit — every email the servers send |
 | `…:18843/admin` | Admin panel; token is in `~/triwarden-dev/.env` on the dev box |
 
@@ -29,7 +29,7 @@ All use the password `chiikawa-dev-password` (dev only — override with `TRIWAR
 |---|---|---|
 | `usagi@chiikawarden.test` | PBKDF2 600k | Logins (TOTP, unicode, reused/weak), note, card, identity; member of org “Chiikawa Family” |
 | `hachiware@chiikawarden.test` | Argon2id t3 m64 p4 | Same personal items |
-| `momonga@chiikawarden.test` | PBKDF2 600k | TOTP 2FA enabled, secret `JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP` |
+| `momonga@chiikawarden.test` | PBKDF2 600k | TOTP 2FA enabled. Vaultwarden 1.37+ issues the secret, and `seed` saves it to `data/totp/<port>.totp`; older servers use `JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP` |
 
 `seed.py` does the client-side crypto in Python (`cryptography`, `argon2-cffi`), so it doubles as an
 independent reference implementation for the Swift crypto.

@@ -29,6 +29,7 @@ struct TriwardenApp: App {
         Snapshot.runAPIKeyJourneyIfRequested()
         Snapshot.runSSHIfRequested()
         SSHApprovalSelfTest.runIfRequested()
+        SSHLockedSelfTest.runIfRequested()
         Snapshot.runSecretsIfRequested()
         Bench.runUnlockIfRequested()
         CompatibilitySelfTest.runIfRequested()
@@ -105,7 +106,7 @@ struct TriwardenApp: App {
                 .modifier(LiveAppearance())
                 .tracksWindowVisibility() // the panel stays built while it's closed
         } label: {
-            Image(nsImage: MenuBarGlyph.image(pending: model.sshAgent.pendingCount > 0))
+            Image(nsImage: MenuBarGlyph.image(pending: model.sshAgent.pendingCount > 0 || model.sshAgent.unlockRequest != nil))
                 .opacity(model.isUnlocked ? 1 : 0.55)
         }
         .menuBarExtraStyle(.window)
@@ -147,6 +148,10 @@ struct TriwardenApp: App {
                         .keyboardShortcut("i", modifiers: [.command, .option])
                     Button("SSH Key") { model.beginEditing(EditRequest(mode: .create(.sshKey))) }
                         .keyboardShortcut("k", modifiers: [.command, .option])
+                    Divider()
+                    Button("Bank Account") { model.beginEditing(EditRequest(mode: .create(.bankAccount))) }
+                    Button("Driver's Licence") { model.beginEditing(EditRequest(mode: .create(.driversLicense))) }
+                    Button("Passport") { model.beginEditing(EditRequest(mode: .create(.passport))) }
                 }
                 .disabled(!model.isUnlocked)
                 Button("New Send") { model.composeNewSend() }
@@ -270,6 +275,10 @@ struct RootView: View {
                 // Signed in: the vault is always the window; while locked, the lock lies over it as one layer.
                 VaultView(initialSelection: DemoLaunch.item, initialSection: DemoLaunch.section)
                     .frame(minWidth: 380, idealWidth: 1120, minHeight: 520, idealHeight: 720)
+                    // Under the lock it only shows: Tab can't move past the lock's controls to its own, and Space or a
+                    // shortcut can't press them (sorting, import…).
+                    .disabled(model.phase.id == AppModel.Phase.locked.id || model.accountDoor != nil)
+                    .accessibilityHidden(model.phase.id == AppModel.Phase.locked.id || model.accountDoor != nil)
                     // No blur or scaling of its own behind the lock (the lock's frosted layer blurs it): a blur would lay
                     // it out under the title bar, and it would jump into place on unlock.
                     // From login it's simply already there under the gate: no fade (a gap would show) and no blur or scale.
@@ -542,6 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Leaves the App Group "wanted" flag alone so the extension can still say "open Triwarden".
     func applicationWillTerminate(_ notification: Notification) {
         model?.cli.stop()
+        SessionPINBridge.stop()
     }
 
     @objc private func revealSSHApproval() {

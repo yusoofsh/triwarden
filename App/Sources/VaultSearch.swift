@@ -15,6 +15,9 @@ extension VaultItem.Kind {
         case .identity: self = .identity
         case .note: self = .note
         case .sshKey: self = .sshKey
+        case .bankAccount: self = .bankAccount
+        case .driversLicense: self = .driversLicense
+        case .passport: self = .passport
         }
     }
 }
@@ -80,7 +83,7 @@ extension AppModel {
         switch token {
         case .folder(let typed):
             let fold = PaletteQuery.fold
-            let names = folders.map(\.name)
+            let names = visibleFolderNames
             guard let path = names.first(where: { fold($0) == fold(typed) }) ?? names.first(where: { fold($0).hasPrefix(fold(typed)) })
                 ?? names.first(where: { fold($0).contains(fold(typed)) }) else { return false }
             searchFilters.folder = path
@@ -116,7 +119,7 @@ extension AppModel {
 
         var candidates: [SearchToken] = SearchFilters.ItemType.allCases.map(SearchToken.type)
             + [.favorites, .hasCode, .hasPasskey, .hasIssue]
-            + folders.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map(SearchToken.folder)
+            + visibleFolderNames.map(SearchToken.folder)
         if !visibleOrganizations.isEmpty {
             candidates += [.vault("personal")] + visibleOrganizations.map { .vault($0.name) }
         }
@@ -346,9 +349,10 @@ struct SearchFilterMenu: View {
             ActionMenuEntry(title: String(localized: "Has a passkey"), symbol: "person.badge.key", checked: model.searchFilters.hasPasskey) { model.searchFilters.hasPasskey.toggle() },
             ActionMenuEntry(title: String(localized: "Watchtower issues"), symbol: "exclamationmark.shield", checked: model.searchFilters.hasIssue) { model.searchFilters.hasIssue.toggle() }
         ]
-        if !model.folders.isEmpty {
+        let folderNames = model.visibleFolderNames
+        if !folderNames.isEmpty {
             let folders = [ActionMenuEntry(title: String(localized: "Any folder"), symbol: "folder", checked: model.searchFilters.folder == nil) { model.searchFilters.folder = nil }] +
-                model.folders.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { path in
+                folderNames.map { path in
                     ActionMenuEntry(title: path, symbol: "folder", checked: model.searchFilters.folder == path) { model.searchFilters.folder = path }
                 }
             rows.append(ActionMenuEntry(title: String(localized: "My Folders"), symbol: "folder", children: folders))

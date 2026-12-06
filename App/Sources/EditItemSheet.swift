@@ -36,9 +36,13 @@ struct EditItemSheet: View {
         var organizationId: String? = nil
         var collectionIds: [String] = []
         var focusTOTP = false
+        /// Editing a login: open the password generator straight away (Watchtower's "New Password").
+        var openGenerator = false
         var importSSH = false
         var apiKey = false
         var practiceAPIKey = false
+        /// Card / identity / SSH-key properties to start with (the Generator's "Save as SSH Key").
+        var properties: [String: String] = [:]
     }
 
     @Environment(AppModel.self) private var model
@@ -252,6 +256,9 @@ struct EditItemSheet: View {
         case .create(.card): "New Card"
         case .create(.identity): "New Identity"
         case .create(.sshKey): "New SSH Key"
+        case .create(.bankAccount): "New Bank Account"
+        case .create(.driversLicense): "New Driver's Licence"
+        case .create(.passport): "New Passport"
         case .edit: "Edit Item"
         case .clone: "Clone Item"
         }
@@ -263,6 +270,7 @@ struct EditItemSheet: View {
         case .unsupported: "questionmark.square"
         case .login: "key.fill"; case .note: "note.text"; case .card: "creditcard.fill"
         case .identity: "person.crop.rectangle.fill"; case .sshKey: "terminal.fill"
+        case .bankAccount: "building.columns.fill"; case .driversLicense: "car.fill"; case .passport: "globe.americas.fill"
         }
     }
 
@@ -275,12 +283,15 @@ struct EditItemSheet: View {
         case .card: "A payment card, ready for AutoFill."
         case .identity: "Your details, for filling in forms."
         case .sshKey: "A key the Triwarden SSH agent can sign with."
+        case .bankAccount: "Account and routing numbers, kept for copying — never filled in automatically."
+        case .driversLicense: "Your licence details, to hand when a form or a rental desk asks."
+        case .passport: "Your passport details, to hand when booking travel."
         }
     }
 
     /// Hidden item values or custom fields hide until asked for.
     private var hasHiddenValues: Bool {
-        kind == .card || kind == .identity || kind == .sshKey
+        kind == .card || kind == .identity || kind == .sshKey || kind.isDocument
             || customFields.contains { $0.kind == .hidden }
     }
 
@@ -429,6 +440,7 @@ struct EditItemSheet: View {
             case .card: cardSection
             case .identity: identitySection
             case .sshKey: sshSection
+            case .bankAccount, .driversLicense, .passport: documentSection
             case .note, .unsupported: EmptyView()
             }
 
@@ -682,7 +694,7 @@ struct EditItemSheet: View {
                     .help(Text("Generate password"))
                     .accessibilityLabel(Text("Generate password"))
                     .popover(isPresented: $showGenerator, arrowEdge: .trailing) {
-                        GeneratorView(modes: [.password, .passphrase], compact: true) { generated in
+                        GeneratorView(modes: [.password, .passphrase, .pin], compact: true) { generated in
                             password = generated
                             showGenerator = false
                         }
@@ -980,52 +992,131 @@ struct EditItemSheet: View {
         }
     }
 
+    /// A bank account, driver's licence or passport: Bitwarden's fields, grouped the way the document reads.
+    @ViewBuilder private var documentSection: some View {
+        let layout = DocumentFormLayout.groups(for: kind)
+        ForEach(Array(layout.enumerated()), id: \.offset) { _, group in
+            FormCard(title: group.title) {
+                ForEach(group.rows, id: \.self) { row in
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(row, id: \.key) { documentProp($0) }
+                    }
+                }
+            }
+        }
+        // Properties a newer Bitwarden added that this version doesn't lay out: still here, still editable.
+        let known = Set(layout.flatMap { $0.rows.joined().map(\.key) })
+        let extra = props.keys.filter { !known.contains($0) }.sorted()
+        if !extra.isEmpty {
+            FormCard(title: "Other details") {
+                ForEach(extra, id: \.self) { key in prop(LocalizedStringKey(DocumentField.readableName(key)), key, secret: true) }
+            }
+        }
+    }
+
+    private func documentProp(_ field: DocumentField) -> some View {
+        prop(LocalizedStringKey(field.localizedLabel), field.key, secret: field.secret, monospaced: field.monospaced)
+    }
+
     @ViewBuilder private var sshSection: some View {
+        let hasKey = !(props["privateKey"] ?? "").isEmpty
         FormCard(title: "Key") {
             FormField(label: "Private key") {
-                if showSecrets || (props["privateKey"] ?? "").isEmpty {
-                    SoftEditor(text: binding("privateKey"), minHeight: 150, monospaced: true,
-                               prompt: "-----BEGIN OPENSSH PRIVATE KEY-----\nPaste a key, or generate one below.")
-                } else {
-                    Text(verbatim: "•••••••• OpenSSH private key ••••••••")
-                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                        .background(Color.formInputFill, in: .rect(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
-                }
-                Button("Import SSH Key…", systemImage: "square.and.arrow.down") { choosingSSHKey = true }
-                    .buttonStyle(.appSecondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    if !hasKey || showSecrets {
+                        SoftEditor(text: binding("privateKey"), minHeight: hasKey ? 150 : 110, monospaced: true,
+                                   prompt: "-----BEGIN OPENSSH PRIVATE KEY-----\nPaste a key, or generate one below.")
+                    } else {
+                        hiddenPrivateKey
+                    }
+                    // One row of tools under the field. With a key in place they fold into a Replace menu, so the key
+                    // that is there can't be swapped out by a stray click.
+                    HStack(spacing: 8) {
+                        if hasKey {
+                            Menu {
+                                Button("Generate Ed25519 Key", systemImage: "wand.and.stars", action: generateSSHKey)
+                                Button("Import SSH Key…", systemImage: "square.and.arrow.down") { choosingSSHKey = true }
+                            } label: {
+                                Label("Replace Key", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.appSecondarySmall)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                        } else {
+                            Button("Generate Ed25519 Key", systemImage: "wand.and.stars", action: generateSSHKey)
+                                .buttonStyle(.appSecondarySmall)
+                            Button("Import SSH Key…", systemImage: "square.and.arrow.down") { choosingSSHKey = true }
+                                .buttonStyle(.appSecondarySmall)
+                        }
+                        Spacer(minLength: 0)
+                    }
                     .fileImporter(isPresented: $choosingSSHKey, allowedContentTypes: [.item]) { result in
                         guard case .success(let url) = result else { return }
-                        let access = url.startAccessingSecurityScopedResource()
-                        defer { if access { url.stopAccessingSecurityScopedResource() } }
-                        do {
-                            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                            guard size <= 1_048_576 else { throw SSHPrivateKey.Failure.malformed }
-                            let data = try Data(contentsOf: url)
-                            guard data.count <= 1_048_576, let pem = String(data: data, encoding: .utf8) else {
-                                throw SSHPrivateKey.Failure.malformed
-                            }
-                            let key = try SSHPrivateKey(pem: pem)
-                            props["privateKey"] = pem
-                            props["publicKey"] = "\(key.type) \(key.publicBlob.base64EncodedString()) \(key.comment)"
-                            props["keyFingerprint"] = key.fingerprint
-                            sshImportError = nil
-                        } catch { sshImportError = String(localized: "Choose a UTF-8, unencrypted private key smaller than 1 MB.") }
+                        importSSHKey(from: url)
                     }
-                if let sshImportError { Text(sshImportError).font(.caption).foregroundStyle(.red) }
-                Button("Generate Ed25519 Key", systemImage: "wand.and.stars") {
-                    let pair = SSHKeyPair.generateEd25519(comment: name.isEmpty ? "" : name)
-                    props["privateKey"] = pair.privateKey
-                    props["publicKey"] = pair.publicKey
-                    props["keyFingerprint"] = pair.fingerprint
+                    if let sshImportError { Text(sshImportError).font(.caption).foregroundStyle(.red) }
                 }
-                .buttonStyle(.appSecondary)
-                .padding(.top, 2)
             }
             prop("Public key", "publicKey", monospaced: true)
             prop("Fingerprint", "keyFingerprint", monospaced: true)
         }
+    }
+
+    /// The private key while it's hidden: what kind of key it is, in the same 38 pt field as the rest of the form.
+    private var hiddenPrivateKey: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "key.horizontal").font(.system(size: 12)).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("\(sshKeyKind) private key").foregroundStyle(.primary)
+            Text(verbatim: "·").foregroundStyle(.tertiary)
+            Text("Hidden").foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 13))
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+        .background(Color.formInputFill, in: .rect(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Ed25519", "RSA", "ECDSA" from the public key's type, or "OpenSSH" when it isn't known.
+    private var sshKeyKind: String {
+        let type = (props["publicKey"] ?? "").split(separator: " ").first.map(String.init) ?? ""
+        switch type {
+        case "ssh-ed25519": return "Ed25519"
+        case "ssh-rsa": return "RSA"
+        case _ where type.hasPrefix("ecdsa-"): return "ECDSA"
+        default: return "OpenSSH"
+        }
+    }
+
+    private func generateSSHKey() {
+        let pair = SSHKeyPair.generateEd25519(comment: name.isEmpty ? "" : name)
+        props["privateKey"] = pair.privateKey
+        props["publicKey"] = pair.publicKey
+        props["keyFingerprint"] = pair.fingerprint
+        sshImportError = nil
+    }
+
+    private func importSSHKey(from url: URL) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= 1_048_576 else { throw SSHPrivateKey.Failure.malformed }
+            let data = try Data(contentsOf: url)
+            guard data.count <= 1_048_576, let pem = String(data: data, encoding: .utf8) else {
+                throw SSHPrivateKey.Failure.malformed
+            }
+            let key = try SSHPrivateKey(pem: pem)
+            props["privateKey"] = pem
+            props["publicKey"] = "\(key.type) \(key.publicBlob.base64EncodedString()) \(key.comment)"
+            props["keyFingerprint"] = key.fingerprint
+            sshImportError = nil
+        } catch { sshImportError = String(localized: "Choose a UTF-8, unencrypted private key smaller than 1 MB.") }
     }
 
     @ViewBuilder private var customFieldsSection: some View {
@@ -1215,10 +1306,17 @@ struct EditItemSheet: View {
         if apiKeyPresentation == nil { apiKeyPresentation = model.showsAPIKeyTools }
         defer {
             prepareAPIFields()
-            // After the fields have settled (pickers tidy their values on appear).
-            DispatchQueue.main.async { original = draft }
+            // After the fields have settled (pickers tidy their values on appear). Handed-in properties (a key made on
+            // the Generator page) count as input, so closing the form asks before the key is lost.
+            DispatchQueue.main.async {
+                var start = draft
+                if case .create = mode, prefill?.properties.isEmpty == false { start.props = [:] }
+                original = start
+            }
         }
         focus = prefill?.focusTOTP == true ? .totp : .name
+        // After the sheet has appeared, so the popover has its button to point at.
+        if prefill?.openGenerator == true { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showGenerator = true } }
         if let ids = prefill?.accountIDs {
             accountId = ids.count == 1 ? ids.first : nil
         } else { accountId = model.defaultAccountId }
@@ -1234,6 +1332,7 @@ struct EditItemSheet: View {
             if let prefill {
                 name = prefill.name
                 password = prefill.password
+                if !prefill.properties.isEmpty { props = prefill.properties }
                 if !prefill.uri.isEmpty { websites = [WebsiteRow(text: prefill.uri)] }
                 if prefill.importSSH { DispatchQueue.main.async { choosingSSHKey = true } }
                 if prefill.apiKey {
@@ -1445,5 +1544,35 @@ struct StrengthMeter: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Strength") + Text(verbatim: ", ") + Text(level.1))
         .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+/// How the document forms group Bitwarden's fields: cards of rows, one or two fields to a row.
+enum DocumentFormLayout {
+    struct Group {
+        let title: LocalizedStringKey
+        let rows: [[DocumentField]]
+    }
+
+    static func groups(for kind: VaultItem.Kind) -> [Group] {
+        guard let documentKind = kind.documentKind else { return [] }
+        let byKey = Dictionary(DocumentField.fields(for: documentKind).map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        func rows(_ keys: [[String]]) -> [[DocumentField]] { keys.map { $0.compactMap { byKey[$0] } } }
+        switch documentKind {
+        case .bankAccount:
+            return [Group(title: "Account", rows: rows([["bankName"], ["nameOnAccount", "accountType"]])),
+                    Group(title: "Numbers", rows: rows([["accountNumber"], ["routingNumber", "branchNumber"], ["iban"],
+                                                       ["swiftCode", "pin"]])),
+                    Group(title: "Contact", rows: rows([["bankContactPhone"]]))]
+        case .driversLicense:
+            return [Group(title: "Holder", rows: rows([["firstName", "middleName"], ["lastName", "dateOfBirth"]])),
+                    Group(title: "Licence", rows: rows([["licenseNumber"], ["licenseClass", "expirationDate"],
+                                                       ["issueDate", "issuingAuthority"], ["issuingCountry", "issuingState"]]))]
+        case .passport:
+            return [Group(title: "Holder", rows: rows([["givenName", "surname"], ["dateOfBirth", "sex"], ["birthPlace", "nationality"]])),
+                    Group(title: "Passport", rows: rows([["passportNumber", "passportType"], ["issuingCountry", "issuingAuthority"],
+                                                        ["issueDate", "expirationDate"], ["nationalIdentificationNumber"]]))]
+        default: return []
+        }
     }
 }

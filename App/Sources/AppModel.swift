@@ -46,7 +46,14 @@ final class AppModel {
         }
     }
 
-    var phase: Phase = .login
+    var phase: Phase = .login {
+        didSet {
+            // A single sign-on in progress belongs to its own step. Leaving that step any other way (Add Account,
+            // logging out the last account, locking) drops it, so a later password login's code can't be sent to it.
+            if case .twoFactor = phase {} else { pendingSSOExchange = nil }
+            if case .ssoPassword = phase {} else { pendingSSO = nil }
+        }
+    }
     /// Every account saved on this Mac, oldest first.
     private(set) var accounts: [SavedAccount] = AccountStore.accounts()
     /// Unlocked accounts. Items from all of them are merged into `items`.
@@ -211,6 +218,10 @@ final class AppModel {
         didSet {
             sidebarSearchScope = nil
             UserDefaults.standard.set(accountFocus, forKey: "accountFocus")
+            if let id = focusedAccountID, isUnlocked(id), let folder = searchFilters.folder,
+               !FolderScope.containsPath(folder, in: visibleFolders) {
+                searchFilters.folder = nil
+            }
             updateAccountDoor()
         }
     }
@@ -243,6 +254,13 @@ final class AppModel {
         guard let id = focusedAccountID else { return items }
         return items.filter { $0.accountId == id }
     }
+    /// The folders of the account in focus (every open account's when none is), for the sidebar's folder tree.
+    var visibleFolders: [Grouping] {
+        guard let id = focusedAccountID else { return folders }
+        return session(for: id)?.folders ?? []
+    }
+    /// Sorted, unique folder names of the account in focus (every open account's when none is).
+    var visibleFolderNames: [String] { FolderScope.uniqueSortedNames(visibleFolders) }
     /// The organizations of the account in focus (all of them when none is).
     var visibleOrganizations: [Grouping] {
         guard let id = focusedAccountID else { return organizations }
@@ -513,6 +531,12 @@ final class AppModel {
     /// The app's live model, for App Intents and the CLI bridge.
     nonisolated(unsafe) static weak var current: AppModel?
 
+    /// Self-tests only: requests the server refused as malformed (400/422). In the app these are a toast; in a
+    /// self-test a newer server rejecting a shape we still send must fail the run, even when no later check
+    /// happens to look at the item that was never written. See docs/COMPATIBILITY.md.
+    static let recordsServerRejections = CommandLine.arguments.contains { $0.hasPrefix("--selftest") }
+    static var serverRejections: [String] = []
+
     init(secretsFactory: ((AppModel) -> SecretsController)? = nil) {
         // No updater while testing, rendering snapshots, previewing or showing the demo vault.
         let quiet = CommandLine.arguments.contains { ["--selftest", "--snapshot"].contains($0) || $0.hasPrefix("--selftest") || $0.hasPrefix("--demo") }
@@ -539,6 +563,9 @@ final class AppModel {
             DispatchQueue.main.async { [weak self] in self?.installPalette() }
         }
         IconStore.shared.makeSession = { [weak self] in self?.makeSession() ?? .shared }
+        AccountStore.onSessionPINChange = { [weak self] in
+            Task { @MainActor [weak self] in self?.pinRevision += 1 }
+        }
         refreshAccounts()
         if !accounts.isEmpty { phase = .locked }
     }
@@ -779,6 +806,28 @@ final class AppModel {
         watchtowerFocus = item.id
         requestedSection = .watchtower
     }
+
+    /// Reused-password cleanup on Watchtower, for this unlock: the logins picked to keep their password (one per
+    /// group), and the ones given a new password from there, still to be changed on their site. Item IDs only;
+    /// cleared on lock.
+    var reuseKeepers: Set<String> = []
+    var reuseFollowUps: [String] = []
+
+    /// Keeps this login's password and hands the rest of its group the change.
+    func keepReused(_ item: VaultItem, group: [VaultItem]) {
+        reuseKeepers.subtract(group.map(\.id))
+        reuseKeepers.insert(item.id)
+    }
+
+    /// Opens the login's editor with the password generator showing; once saved, it waits under "Finish on each
+    /// site" until the site has the new password too.
+    func newPasswordForReused(_ item: VaultItem) {
+        guarded(item) { [weak self] in
+            guard let self else { return }
+            if !reuseFollowUps.contains(item.id) { reuseFollowUps.append(item.id) }
+            beginEditing(EditRequest(mode: .edit(item), prefill: EditItemSheet.Prefill(openGenerator: true)))
+        }
+    }
     /// Asks the vault window to show its list filtered by this text (the palette's "Show all results").
     var requestedFilter: String?
     var showingGenerator = false
@@ -870,6 +919,25 @@ final class AppModel {
         default:
             reopenForUnlock()
         }
+    }
+
+    #if DEBUG
+    /// Self-tests run the agent with isolated history and permissions.
+    func useSSHAgentForSelfTest(_ agent: SSHAgentService) { sshAgent = agent }
+    #endif
+
+    /// An SSH signature is waiting for this account. The vault window comes forward on that account's lock screen,
+    /// where a line names the app and key that are waiting.
+    func offerUnlockForSSH(accountID: String) {
+        if accounts.contains(where: { $0.id == accountID }) {
+            if phase.id == Phase.locked.id {
+                unlockTargetID = accountID
+            } else if phase.id == Phase.vault.id, !isUnlocked(accountID) {
+                // Another account is open: show this account's own door, where the waiting line appears.
+                accountFocus = accountID
+            }
+        }
+        reopenForUnlock()
     }
 
     /// Dock-click equivalent: reopen the vault over the browser, even when we have no user gesture in-app.
@@ -1081,6 +1149,7 @@ final class AppModel {
     func logOut(_ accountId: String? = nil) {
         secrets?.reset()
         guard let id = accountId ?? unlockTarget?.id else { return }
+        sshAgent?.forgetPublicKeys(accountID: id)
         if let session = session(for: id) { session.close() }
         sessions.removeAll { $0.id == id }
         ItemSort.forgetLetters()
@@ -1307,9 +1376,15 @@ final class AppModel {
         errorMessage = nil
         defer { isBusy = false }
 
+        let isDeviceCode: Bool = if case .deviceVerification = phase { true } else { false }
+        // Two-step after single sign-on: repeat the SSO code exchange with the code. A password login here would be
+        // refused by servers that allow SSO only ("SSO sign-in is required").
+        if let exchange = pendingSSOExchange, !isDeviceCode, let code {
+            await finishSSOExchange(exchange, twoFactor: ("0", code))
+            return
+        }
         let client = self.client?.environment == environment ? self.client! : makeClient(environment)
         self.client = client
-        let isDeviceCode: Bool = if case .deviceVerification = phase { true } else { false }
         do {
             // Provider "0" is the authenticator app (TOTP).
             let result = try await client.loginDetailed(email: email, password: password,
@@ -1428,6 +1503,10 @@ final class AppModel {
 
     /// SSO handshake waiting for the master password.
     @ObservationIgnored private var pendingSSO: (client: VaultClient, session: VaultClient.SSOSession, environment: ServerEnvironment)?
+    /// SSO callback waiting for a two-step code: the same exchange is sent again with it.
+    private typealias SSOExchange = (client: VaultClient, callback: URL, start: VaultClient.SSOStart,
+                                     environment: ServerEnvironment, identifier: String)
+    @ObservationIgnored private var pendingSSOExchange: SSOExchange?
     /// Shows the identity provider and returns the `bitwarden://sso-callback…` URL. Swapped in the self-test.
     @ObservationIgnored var ssoAuthenticator: @MainActor (URL) async throws -> URL = WebAuthentication.run
 
@@ -1440,17 +1519,32 @@ final class AppModel {
         errorMessage = nil
         defer { isBusy = false }
         let client = makeClient(environment)
+        pendingSSOExchange = nil
         do {
             let start = try await client.beginSSO(identifier: identifier)
             let callback = try await ssoAuthenticator(start.authorizeURL)
-            let session = try await client.finishSSO(callback: callback, start: start)
-            UserDefaults.standard.set(identifier, forKey: "ssoIdentifier")
-            email = session.email
-            pendingSSO = (client, session, environment)
-            phase = .ssoPassword
+            await finishSSOExchange((client, callback, start, environment, identifier), twoFactor: nil)
         } catch WebAuthentication.Cancelled.byUser {
             // Closed the sign-in window: stay on the login form.
         } catch {
+            handle(error)
+        }
+    }
+
+    /// Exchanges the SSO callback for tokens; on `.twoFactorRequired` keeps it so the code can be sent with it.
+    private func finishSSOExchange(_ exchange: SSOExchange, twoFactor: (provider: String, token: String)?) async {
+        do {
+            let session = try await exchange.client.finishSSO(callback: exchange.callback, start: exchange.start,
+                                                               twoFactor: twoFactor)
+            pendingSSOExchange = nil
+            UserDefaults.standard.set(exchange.identifier, forKey: "ssoIdentifier")
+            email = session.email
+            pendingSSO = (exchange.client, session, exchange.environment)
+            phase = .ssoPassword
+        } catch {
+            // Keep it for another try while a code is being asked for (a mistyped code is refused, not the sign-in).
+            let wantsCode: Bool = if case .twoFactorRequired? = error as? APIError { true } else { false }
+            pendingSSOExchange = wantsCode || twoFactor != nil ? exchange : nil
             handle(error)
         }
     }
@@ -1626,6 +1720,13 @@ final class AppModel {
             Bench.endAfterCommit(["unlock-password-open", "unlock-touchid-open"])
             return
         }
+        if LockScreenStyle.current == .transparent {
+            // The Transparent lock screen goes at once: no plates, no door.
+            if fromAccountDoor { accountDoor = nil } else { phase = .vault }
+            updateAccountDoor()
+            Bench.endAfterCommit(["unlock-password-open", "unlock-touchid-open"])
+            return
+        }
         withAnimation(.easeOut(duration: Self.gateFade)) { unlockOpening = true }
         Task {
             // The plates carry the door but not the hub's controls: those leave first, so nothing pops off.
@@ -1657,6 +1758,13 @@ final class AppModel {
     var unlockOpening = false
     /// When the door started opening. Shared, so every copy of the door (the gate's two halves) runs the same moment.
     var unlockOpenedAt: Date?
+
+    /// The letters and tint of an account's avatar (Settings › Accounts); nil or empty goes back to automatic.
+    func setBadge(label: String?, color: String?, for accountId: String) {
+        let trimmed = label.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(AccountIdentity.maxLabelLength)) }
+        AccountStore.setBadge(label: trimmed?.isEmpty == false ? trimmed : nil, color: color, accountId)
+        refreshAccounts()
+    }
 
     func setTouchID(_ enabled: Bool, for accountId: String) {
         guard let session = session(for: accountId) else { return }
@@ -1764,17 +1872,20 @@ final class AppModel {
 
     // MARK: Editing
 
-    enum NewItemKind {
-        case login, secureNote, card, identity, sshKey
+    enum NewItemKind: CaseIterable {
+        case login, secureNote, card, identity, sshKey, bankAccount, driversLicense, passport
         init?(_ kind: VaultItem.Kind) {
             switch kind { case .unsupported: return nil; case .login: self = .login; case .note: self = .secureNote; case .card: self = .card
-                          case .identity: self = .identity; case .sshKey: self = .sshKey }
+                          case .identity: self = .identity; case .sshKey: self = .sshKey; case .bankAccount: self = .bankAccount
+                          case .driversLicense: self = .driversLicense; case .passport: self = .passport }
         }
         var itemKind: VaultItem.Kind {
-            switch self { case .login: .login; case .secureNote: .note; case .card: .card; case .identity: .identity; case .sshKey: .sshKey }
+            switch self { case .login: .login; case .secureNote: .note; case .card: .card; case .identity: .identity; case .sshKey: .sshKey
+                          case .bankAccount: .bankAccount; case .driversLicense: .driversLicense; case .passport: .passport }
         }
         var editorKind: CipherEditor.Kind {
-            switch self { case .login: .login; case .secureNote: .secureNote; case .card: .card; case .identity: .identity; case .sshKey: .sshKey }
+            switch self { case .login: .login; case .secureNote: .secureNote; case .card: .card; case .identity: .identity; case .sshKey: .sshKey
+                          case .bankAccount: .bankAccount; case .driversLicense: .driversLicense; case .passport: .passport }
         }
     }
 
@@ -2339,6 +2450,11 @@ final class AppModel {
         }
         if error is AccountSession.WriteError { return offline() }
         if case .http(let status, let message)? = error as? APIError {
+            if Self.recordsServerRejections, status == 400 || status == 422 {
+                let line = "SERVER REJECTED REQUEST (\(status)): \(message ?? "no message")"
+                Self.serverRejections.append(line)
+                FileHandle.standardError.write(Data((line + "\n").utf8))
+            }
             flash(message ?? String(localized: "Server error (\(status))."))
         } else {
             flash(error.localizedDescription)
@@ -2497,6 +2613,8 @@ final class AppModel {
         cli?.reset()
         secrets?.reset()
         hiddenInbox = []
+        reuseKeepers = []
+        reuseFollowUps = []
         breachCounts = nil
         breachesCheckedAt = nil
         sessions.forEach { $0.close() }
@@ -2505,6 +2623,7 @@ final class AppModel {
         addingAccount = false
         let tooling = CommandLine.arguments.contains { $0.hasPrefix("--selftest") || $0 == "--snapshot" }
         let closing = animated && phase.id == Phase.vault.id && !accounts.isEmpty && !tooling && Self.gateAnimates
+            && LockScreenStyle.current == .classic // Transparent: the lock screen comes at once
         guard closing else {
             phase = accounts.isEmpty ? .login : .locked
             clearVaultContents()
@@ -2542,7 +2661,9 @@ final class AppModel {
 
     /// The vault door's open/close sequences before and after the gate: opt-in, Settings › Security › Full vault-door
     /// animation (and never with Reduce Motion).
-    static var doorAnimates: Bool { gateAnimates && UserDefaults.standard.bool(forKey: Pref.fullDoorAnimation) }
+    static var doorAnimates: Bool {
+        gateAnimates && LockScreenStyle.showsDoor && UserDefaults.standard.bool(forKey: Pref.fullDoorAnimation)
+    }
 
     /// True while the lock layer closes over the vault (an animated lock).
     var lockClosing = false
@@ -2577,8 +2698,7 @@ final class AppModel {
 
     func cancelChallenge() {
         errorMessage = nil
-        pendingSSO = nil
-        phase = .login
+        phase = .login // drops the pending single sign-on (see `phase`)
     }
 
     var serverDisplayName: String {

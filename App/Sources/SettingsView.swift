@@ -270,6 +270,7 @@ private struct GeneralSettings: View {
     @AppStorage(Pref.appearance) private var appearance = AppearanceSetting.system
     @State private var selectedAppearance = AppearanceSetting.current
     @AppStorage(Pref.fullDoorAnimation) private var fullDoorAnimation = false
+    @AppStorage(Pref.lockScreen) private var lockScreen = LockScreenStyle.classic.rawValue
     @State private var autoFillOn: Bool?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
@@ -284,7 +285,7 @@ private struct GeneralSettings: View {
             Section {
                 LanguagePicker()
             } footer: {
-                Text("Triwarden is available in English, 繁體中文, 粵語, 简体中文, 日本語, 한국어, Français, Español and ไทย. The AutoFill panel follows the system's language.")
+                Text("Triwarden is available in English, Deutsch, 繁體中文, 粵語, 简体中文, 日本語, 한국어, Français, Español, Polski and ไทย. The AutoFill panel follows the system's language.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -308,10 +309,22 @@ private struct GeneralSettings: View {
                         if selectedAppearance != value { selectedAppearance = value }
                     }
                 }
-                Toggle(isOn: $fullDoorAnimation) {
-                    Text("Full vault-door animation")
-                    Text("The door drifts while it waits, turns its rings into line and comes apart before the gate opens, and builds itself again when you lock. Enabling this increases CPU usage and power consumption.")
+                LabeledContent {
+                    AppSegmented(options: LockScreenStyle.allCases.map { ($0.rawValue, $0.title) },
+                                 selection: $lockScreen, compact: true)
+                        .accessibilityLabel(Text("Lock screen"))
+                        .frame(width: 210)
+                } label: {
+                    Text("Lock screen")
+                    Text("Classic: a frosted layer with the vault door, opening like a gate. Transparent: the desktop shows through, blurred.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if LockScreenStyle.showsDoor(style: lockScreen) {
+                    Toggle(isOn: $fullDoorAnimation) {
+                        Text("Full vault-door animation")
+                        Text("The door drifts while it waits, turns its rings into line and comes apart before the gate opens, and builds itself again when you lock. Enabling this increases CPU usage and power consumption.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 Toggle("Open at login", isOn: $launchAtLogin)
@@ -328,8 +341,10 @@ private struct GeneralSettings: View {
                     Text(verbatim: loginError).font(.caption).foregroundStyle(.red)
                 }
             } footer: {
-                Text("With Reduce Motion on, the lock screen fades in and out instead of sliding.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if LockScreenStyle.showsDoor(style: lockScreen) {
+                    Text("With Reduce Motion on, the lock screen fades in and out instead of sliding.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             Section {
@@ -371,6 +386,7 @@ private struct GeneralSettings: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Off until you turn it on. The menu bar and the command palette can then read the address of the front browser tab and put that site's logins first. Only an http or https address is kept. The page is not read, and nothing in the browser is clicked or changed.")
+                    Text("Works with Safari and supported Chromium browsers (Chrome, Brave, Edge, Arc, Dia, Vivaldi, Opera, Helium, and Chromium). Firefox and Zen cannot share their front tab address with other apps, so use the browser extension there.")
                     Text("Turning this on does not grant access by itself. The next time the menu bar or command palette opens over a browser, macOS asks to let Triwarden control that browser. The system says this Automation permission can reach documents and data and perform actions there. That describes the permission, which is broader than this request. Triwarden asks one question: the address of the front tab. Each browser asks once. Don't Allow leaves the rest of Triwarden working; that browser's tab is not matched. Turning this off stops the question. To remove a permission already given, use System Settings › Privacy & Security › Automation.")
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -439,8 +455,35 @@ private struct SecuritySettings: View {
     @AppStorage(Pref.clipboardSeconds) private var clipboardSeconds = 30
     @AppStorage(Pref.hideFromCapture) private var hideFromCapture = false
 
+    private var unlockSummary: String {
+        let touchID = model.accounts.contains { model.isTouchIDEnabled($0.id) }
+        let pin = model.accounts.contains { model.isPINEnabled($0.id) }
+        switch (touchID, pin) {
+        case (true, true): return String(localized: "Touch ID and PIN are on. Change them on each account's page.")
+        case (true, false): return String(localized: "Touch ID is on. Add a PIN on each account's page.")
+        case (false, true): return String(localized: "PIN unlock is on. Change it on each account's page.")
+        case (false, false): return String(localized: "Set up Touch ID or a PIN on each account's page.")
+        }
+    }
+
     var body: some View {
         Form {
+            if !model.accounts.isEmpty {
+                Section {
+                    LabeledContent {
+                        Button("Manage in Accounts…") {
+                            UserDefaults.standard.set(SettingsView.Pane.accounts.rawValue, forKey: SettingsView.paneKey)
+                        }
+                    } label: {
+                        Text("Touch ID and PIN")
+                        Text(unlockSummary)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Unlock")
+                }
+            }
+
             Section {
                 Picker("Lock after inactivity", selection: $autoLockMinutes) {
                     Text("1 minute").tag(1)
@@ -512,9 +555,26 @@ private struct BrowserSettings: View {
     @AppStorage("browserHosts") private var recordedHosts = Data()
     /// Browsers whose store page was opened from here, so the row moves on to Connect (the app cannot see what is installed in a browser).
     @AppStorage("browserInstallOpened") private var installOpened = Data()
+    /// Browsers on this Mac that `NativeHost.browsers` doesn't list, Chromium-based (Vivaldi, Helium, Opera…) and
+    /// Firefox-based (LibreWolf, Waterfox, Floorp…), found from the apps that open web pages.
+    @State private var discovered: [NativeHost.Browser] = []
+    /// Profile folders the person picked with "Choose Folder…" for a browser Triwarden didn't find by itself.
+    @AppStorage("browserCustomFolders") private var customFoldersData = Data()
     @State private var problem: String?
     /// Offer Open at login once when Browser is turned on and it is not already registered.
     @State private var askOpenAtLogin = false
+    @State private var showUninstalled = false
+
+    /// Installed browsers, listed or found, in alphabetical order.
+    private var installedBrowsers: [NativeHost.Browser] {
+        (NativeHost.browsers.filter { states[$0.id].map { $0 != .notInstalled } ?? false } + discovered + customBrowsers)
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    /// Listed browsers that aren't on this Mac.
+    private var uninstalledBrowsers: [NativeHost.Browser] {
+        NativeHost.browsers.filter { (states[$0.id] ?? .notInstalled) == .notInstalled }
+    }
 
     private var tool: String { CLIBridge.toolPath }
 
@@ -560,8 +620,23 @@ private struct BrowserSettings: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Safari-Extensions-Settings")!)
                     }
                 }
-                ForEach(NativeHost.browsers) { browser in
-                    row(browser)
+                // The browsers on this Mac first, by name, whether Triwarden lists them or found them.
+                ForEach(installedBrowsers) { browser in
+                    if customBrowsers.contains(browser) {
+                        row(browser)
+                            .contextMenu {
+                                Button("Remove from List") { removeCustom(browser) }
+                            }
+                    } else {
+                        row(browser)
+                    }
+                }
+                LabeledContent {
+                    Button("Choose Folder…") { connectByProfileFolder(nil) }
+                        .disabled(!browserEnabled)
+                } label: {
+                    Text("Browser not listed?")
+                    Text("For a Chromium-based browser, pick its folder in Application Support.")
                 }
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
@@ -569,8 +644,19 @@ private struct BrowserSettings: View {
             } header: {
                 Text("Connect a browser")
             } footer: {
-                Text("Install the extension from the browser’s store, then press Connect: Triwarden asks you to confirm the browser’s folder and adds one small file there. Safari needs no setup beyond turning Triwarden on in Safari. Press Connect again if you move Triwarden.")
+                Text("Install the extension from the browser’s store, then press Connect: Triwarden asks you to confirm the browser’s folder and adds one small file there. Safari needs no setup beyond turning Triwarden on in Safari. Other browsers, like Vivaldi, Helium or LibreWolf, show up here when they're installed. A browser shows Connected once its extension has reached Triwarden. Press Connect again if you move Triwarden.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            // Supported browsers that aren't on this Mac, folded away so they don't push the real ones down.
+            if !uninstalledBrowsers.isEmpty {
+                Section(isExpanded: $showUninstalled) {
+                    ForEach(uninstalledBrowsers) { browser in
+                        row(browser)
+                    }
+                } header: {
+                    Text("Not installed (\(uninstalledBrowsers.count))")
+                }
             }
         }
         .formStyle(.grouped)
@@ -648,8 +734,9 @@ private struct BrowserSettings: View {
     /// What the row says about the connection: a green check and "Connected" once the browser's extension has reached
     /// Triwarden (with when), a note when it was connected but the app has moved, otherwise nothing.
     @ViewBuilder private func status(_ state: NativeHost.State, seen: CLIBridge.Seen?, openedStore: Bool) -> some View {
+        // Not installed: nothing here, the "Not installed" section header already says so.
         if state == .notInstalled {
-            Text("Not installed").font(.caption).foregroundStyle(.tertiary)
+            EmptyView()
         } else if let seen, state != .notConnected, !{ if case .movedApp = state { true } else { false } }() {
             Label {
                 Text("Connected · last used \(seen.date.formatted(.relative(presentation: .named)))")
@@ -676,7 +763,8 @@ private struct BrowserSettings: View {
         }
     }
 
-    private struct Record: Codable { var tool: String; var extensionID: String? }
+    /// `folder`: for a browser connected through its profile folder, that folder under Application Support.
+    private struct Record: Codable { var tool: String; var extensionID: String?; var folder: String? }
     private var records: [String: Record] {
         get { (try? JSONDecoder().decode([String: Record].self, from: recordedHosts)) ?? [:] }
         nonmutating set { recordedHosts = (try? JSONEncoder().encode(newValue)) ?? Data() }
@@ -689,17 +777,87 @@ private struct BrowserSettings: View {
     private func refresh() {
         let notes = records
         let heard = model.cli.seenBrowsers
-        states = Dictionary(uniqueKeysWithValues: NativeHost.browsers.map { browser in
-            guard installed(browser) else { return (browser.id, .notInstalled) }
+        discovered = NativeHost.discoverBrowsers(
+            apps: NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!))
+        let all = NativeHost.browsers + discovered + customBrowsers
+        states = Dictionary(all.map { browser in
+            guard browser.bundleID.isEmpty || installed(browser) else { return (browser.id, .notInstalled) }
             // Heard from it: connected, whoever wrote the file. Otherwise go by what this app wrote.
             if heard[browser.bundleID] != nil, notes[browser.id] == nil { return (browser.id, .connected) }
             return (browser.id, NativeHost.state(recordedTool: notes[browser.id]?.tool, tool: tool))
-        })
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var customFolders: [String] {
+        get { (try? JSONDecoder().decode([String].self, from: customFoldersData)) ?? [] }
+        nonmutating set { customFoldersData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+    }
+
+    private var customBrowsers: [NativeHost.Browser] {
+        customFolders.map { NativeHost.chromiumBrowser(id: "folder:\($0)", title: NativeHost.title(forDataFolder: $0), dataFolder: $0) }
+    }
+
+    /// Forget a browser added with "Choose Folder…". The file it wrote stays; the sandbox can't remove it unasked.
+    private func removeCustom(_ browser: NativeHost.Browser) {
+        customFolders.removeAll { "folder:\($0)" == browser.id }
+        var notes = records
+        notes[browser.id] = nil
+        records = notes
+        refresh()
+    }
+
+    /// Connect a Chromium browser that isn't in `NativeHost.browsers`: the person picks its profile folder (the folder
+    /// with "Local State"), which is checked before the file goes into its NativeMessagingHosts folder. `browser` is
+    /// nil for "Choose Folder…", which adds the folder to the list.
+    private func connectByProfileFolder(_ browser: NativeHost.Browser?) {
+        problem = nil
+        let support = NativeHost.applicationSupport
+        let start = browser.flatMap { records[$0.id]?.folder } ?? browser?.dataFolder ?? ""
+        let panel = NSOpenPanel()
+        panel.message = browser.map {
+            String(localized: "Choose \($0.title)’s profile folder — the one that contains a file named “Local State”. Triwarden adds one small file inside it.")
+        } ?? String(localized: "Choose the browser’s profile folder in Application Support — the one that contains a file named “Local State”, such as “Vivaldi”.")
+        panel.prompt = String(localized: "Allow")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.directoryURL = start.isEmpty ? support : support.appending(path: start, directoryHint: .isDirectory)
+        guard panel.runModal() == .OK, let chosen = panel.url else { return }
+        let scoped = chosen.startAccessingSecurityScopedResource()
+        defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
+        guard let folder = NativeHost.relativeSupportPath(chosen, support: support), NativeHost.isChromiumDataFolder(chosen) else {
+            problem = String(localized: "That isn’t a browser profile folder. Pick the folder that contains “Local State”, usually in ~/Library/Application Support (for example “Vivaldi”).")
+            return
+        }
+        if browser == nil, let listed = NativeHost.browsers.first(where: { $0.dataFolder == folder }) {
+            problem = String(localized: "That’s \(listed.title)’s folder. Use Connect next to \(listed.title) above.")
+            return
+        }
+        // Picked through "Choose Folder…" for a browser that was found already: connect that row.
+        let base = browser ?? discovered.first { $0.dataFolder == folder }
+        let target = base.map { NativeHost.chromiumBrowser(id: $0.id, title: $0.title, bundleID: $0.bundleID, dataFolder: folder) }
+            ?? NativeHost.chromiumBrowser(id: "folder:\(folder)", title: NativeHost.title(forDataFolder: folder), dataFolder: folder)
+        let chromeID = records[target.id]?.extensionID ?? NativeHost.chromeExtensionID
+        do {
+            let data = try NativeHost.manifest(for: target, tool: tool, chromeExtensionID: chromeID)
+            let hosts = chosen.appending(path: "NativeMessagingHosts", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: hosts, withIntermediateDirectories: true)
+            try data.write(to: hosts.appending(path: "\(NativeHost.name).json"), options: .atomic)
+        } catch {
+            problem = String(localized: "Couldn't write the file: \(error.localizedDescription)"); return
+        }
+        var notes = records
+        notes[target.id] = Record(tool: tool, extensionID: chromeID, folder: folder)
+        records = notes
+        if base == nil, !customFolders.contains(folder) { customFolders.append(folder) }
+        refresh()
     }
 
     /// The app is sandboxed and cannot write into another app's folder by itself: the person confirms the folder in an
     /// open panel, which grants access to exactly that folder for this write.
     private func connect(_ browser: NativeHost.Browser) {
+        let listed = NativeHost.browsers.contains(browser)
+        if browser.family == .chromium, !listed { return connectByProfileFolder(browser) }
         problem = nil
         let known = records[browser.id]?.extensionID
         let chromeID = browser.family == .chromium ? (known ?? NativeHost.chromeExtensionID) : nil
@@ -707,33 +865,65 @@ private struct BrowserSettings: View {
         do { data = try NativeHost.manifest(for: browser, tool: tool, chromeExtensionID: chromeID) } catch {
             problem = String(localized: "Couldn't prepare the file for \(browser.title)."); return
         }
-        let folder = NativeHost.hostFolderURL(browser)
-        let panel = NSOpenPanel()
-        // Brave on Mac reads Chrome's native-messaging folder, so Connect asks for that path.
-        panel.message = browser.id == "brave"
-            ? String(localized: "Brave on Mac looks for Triwarden in Chrome’s native-messaging folder. Allow Triwarden to add its file there.")
-            : String(localized: "Allow Triwarden to add its file to \(browser.title)'s native-messaging folder.")
-        panel.prompt = String(localized: "Allow")
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = FileManager.default.fileExists(atPath: folder.path) ? folder : folder.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let chosen = panel.url else { return }
-        guard chosen.standardizedFileURL.path == folder.standardizedFileURL.path else {
-            problem = String(localized: "Pick the folder the panel opens in: \(folder.path)"); return
+        // Firefox-based browsers mostly share Mozilla's folder: once one of them is connected to this copy of
+        // Triwarden, the file there already serves the others, so don't ask for that folder again.
+        let sharedReady = browser.family == .firefox && browser.hostFolder == NativeHost.mozillaHostFolder
+            && (NativeHost.browsers + discovered).contains { other in
+                other.family == .firefox && other.hostFolder == NativeHost.mozillaHostFolder && records[other.id]?.tool == tool
+            }
+        if !sharedReady {
+            // Brave on Mac reads Chrome's native-messaging folder, so Connect asks for that path.
+            let message = browser.id == "brave"
+                ? String(localized: "Brave on Mac looks for Triwarden in Chrome’s native-messaging folder. Allow Triwarden to add its file there.")
+                : browser.hostFolder == NativeHost.mozillaHostFolder
+                    ? String(localized: "\(browser.title) looks for Triwarden in Firefox’s shared native-messaging folder. Allow Triwarden to add its file there.")
+                    : String(localized: "Allow Triwarden to add its file to \(browser.title)'s native-messaging folder.")
+            guard write(data, into: browser.hostFolder, message: message) else { return }
         }
-        let scoped = chosen.startAccessingSecurityScopedResource()
-        defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
-        do {
-            try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
-            try data.write(to: chosen.appending(path: "\(NativeHost.name).json"), options: .atomic)
-        } catch {
-            problem = String(localized: "Couldn't write the file: \(error.localizedDescription)"); return
+        // Some Firefox-based browsers (Zen, for one) read their own folder instead: offer a copy there. Cancel skips it.
+        if let own = NativeHost.ownHostFolder(browser) {
+            _ = write(data, into: own, message: String(localized: "Some Firefox-based browsers look in their own folder instead. Allow Triwarden to add a copy in \(browser.title)’s folder too, or press Cancel to skip this."), optional: true)
         }
         var notes = records
         notes[browser.id] = Record(tool: tool, extensionID: chromeID)
         records = notes
         refresh()
+    }
+
+    /// Ask for `relative` (a NativeMessagingHosts folder under Application Support) in an open panel, which grants the
+    /// sandboxed app access to exactly that folder, and write the manifest there. Picking its parent works too: the
+    /// folder is created inside it. False when the person cancels or the file can't be written.
+    @discardableResult
+    private func write(_ data: Data, into relative: String, message: String, optional: Bool = false) -> Bool {
+        let folder = NativeHost.applicationSupport.appending(path: relative, directoryHint: .isDirectory)
+        let panel = NSOpenPanel()
+        panel.message = message
+        panel.prompt = String(localized: "Allow")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = FileManager.default.fileExists(atPath: folder.path) ? folder : folder.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let chosen = panel.url else { return false }
+        let picked = chosen.standardizedFileURL.path
+        let target: URL
+        if picked == folder.standardizedFileURL.path {
+            target = chosen
+        } else if picked == folder.deletingLastPathComponent().standardizedFileURL.path {
+            target = chosen.appending(path: folder.lastPathComponent, directoryHint: .isDirectory)
+        } else {
+            if !optional { problem = String(localized: "Pick the folder the panel opens in: \(folder.path)") }
+            return false
+        }
+        let scoped = chosen.startAccessingSecurityScopedResource()
+        defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
+        do {
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            try data.write(to: target.appending(path: "\(NativeHost.name).json"), options: .atomic)
+        } catch {
+            problem = String(localized: "Couldn't write the file: \(error.localizedDescription)")
+            return false
+        }
+        return true
     }
 }
 
@@ -866,8 +1056,97 @@ private struct DeveloperSettings: View {
 
 // MARK: Accounts
 
+/// How the account shows itself when several are open: the letters in its avatar and their tint. Empty letters and
+/// "Automatic" keep what Triwarden picks (unique letters from the email, a tint by the account's place in the list).
+private struct AccountBadgeSection: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var scheme
+    let accountId: String
+    @State private var letters = ""
+    @FocusState private var lettersFocused: Bool
+
+    private var account: SavedAccount? { model.accounts.first { $0.id == accountId } }
+
+    private static var isComposingIME: Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+    }
+
+    var body: some View {
+        if let account {
+            Section {
+                LabeledContent {
+                    TextField("Letters", text: $letters,
+                              prompt: Text(verbatim: AccountIdentity.automaticInitials(account, among: model.accounts)))
+                        .labelsHidden()
+                        .multilineTextAlignment(.center)
+                        .frame(width: 64)
+                        .focused($lettersFocused)
+                        .onChange(of: letters) { _, new in
+                            // Don't clip while an IME is composing (e.g. Pinyin/Romaji > 3 letters for 1–3 CJK characters).
+                            guard !Self.isComposingIME else { return }
+                            let trimmed = new.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let clipped = String(trimmed.prefix(AccountIdentity.maxLabelLength))
+                            if new.count > AccountIdentity.maxLabelLength {
+                                letters = clipped
+                                return
+                            }
+                            if clipped != (account.badgeLabel ?? "") {
+                                model.setBadge(label: clipped, color: account.badgeColor, for: accountId)
+                            }
+                        }
+                        .onChange(of: lettersFocused) { _, focused in
+                            if !focused { letters = account.badgeLabel ?? "" }
+                        }
+                        .onSubmit {
+                            letters = account.badgeLabel ?? ""
+                        }
+                } label: {
+                    Text("Badge letters")
+                    Text("Up to three characters, shown when several accounts are open. Leave empty for automatic.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                LabeledContent("Badge color") {
+                    HStack(spacing: 4) {
+                        swatch(nil, color: AccountIdentity.automaticTint(account, among: model.accounts),
+                               name: String(localized: "Automatic"), selected: account.badgeColor == nil, account: account)
+                        ForEach(AccountIdentity.colors, id: \.key) { choice in
+                            swatch(choice.key, color: choice.color, name: String(localized: choice.name),
+                                   selected: account.badgeColor == choice.key, account: account)
+                        }
+                    }
+                }
+            }
+            .task(id: accountId) { letters = account.badgeLabel ?? "" }
+        }
+    }
+
+    private func swatch(_ key: String?, color: Color, name: String, selected: Bool, account: SavedAccount) -> some View {
+        Button {
+            model.setBadge(label: account.badgeLabel, color: key, for: accountId)
+        } label: {
+            Circle()
+                .fill(color.opacity(scheme == .dark ? 0.5 : 0.4))
+                .overlay(Circle().strokeBorder(color, lineWidth: 1))
+                .overlay {
+                    if key == nil {
+                        Image(systemName: "wand.and.stars").font(.system(size: 9, weight: .semibold)).foregroundStyle(.primary.opacity(0.8))
+                    }
+                }
+                .frame(width: 18, height: 18)
+                .padding(2)
+                .overlay(Circle().strokeBorder(selected ? Color.primary.opacity(0.7) : .clear, lineWidth: 1.5))
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(Text(verbatim: name))
+        .accessibilityLabel(Text(verbatim: name))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 /// Everything about one account on one page: who and where; Touch ID and sync on this Mac; and, while it's
-/// unlocked, its security (two-step login, master password, fingerprint, devices) and emergency access; then
+/// unlocked, its security (two-step login, master password, fingerprint, devices), emergency access and sites that
+/// share sign-ins; then
 /// export, lock and log out.
 private struct AccountSettingsPage: View {
     @Environment(AppModel.self) private var model
@@ -896,6 +1175,8 @@ private struct AccountSettingsPage: View {
                 }
                 .padding(.vertical, 6)
             }
+
+            AccountBadgeSection(accountId: account.id)
 
             Section {
                 Toggle(isOn: Binding(get: { model.isTouchIDEnabled(account.id) }, set: { model.setTouchID($0, for: account.id) })) {
@@ -974,12 +1255,13 @@ private struct AccountSettingsPage: View {
             if let session {
                 AccountSecuritySections(session: session).id("security-" + session.id)
                 EmergencyAccessSections(session: session).id("emergency-" + session.id)
+                EquivalentDomainsSection(session: session).id("domains-" + session.id)
             } else {
                 Section {
                     LabeledContent {
                         Button("Unlock…") { unlockInVault() }
                     } label: {
-                        Text("Unlock this account to manage its two-step login, master password, devices and emergency access.")
+                        Text("Unlock this account to manage its two-step login, master password, devices, emergency access and sites that share sign-ins.")
                             .foregroundStyle(.secondary)
                     }
                 } header: {
@@ -1558,9 +1840,9 @@ private struct ShortcutsSettings: View {
 private struct LanguagePicker: View {
     /// "" follows the system.
     static let choices: [(code: String, name: String)] = [
-        ("", String(localized: "System Default")), ("en", "English"), ("zh-Hant", "繁體中文"),
+        ("", String(localized: "System Default")), ("en", "English"), ("de", "Deutsch"), ("zh-Hant", "繁體中文"),
         ("zh-HK", "粵語"), ("zh-Hans", "简体中文"), ("ja", "日本語"),
-        ("ko", "한국어"), ("fr", "Français"), ("es", "Español"), ("th", "ไทย"),
+        ("ko", "한국어"), ("fr", "Français"), ("es", "Español"), ("pl", "Polski"), ("th", "ไทย"),
     ]
 
     /// What the app was launched with ("" = the system's choice).
