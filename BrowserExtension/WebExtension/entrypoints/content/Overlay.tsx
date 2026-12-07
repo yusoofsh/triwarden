@@ -346,8 +346,12 @@ export default function Overlay() {
     // A "Sign in with Google" login: press the page's own button; the password is not involved.
     if (row.provider) {
       const button = findProviderButtons().find((b) => b.provider === row.provider)?.el;
-      if (button) return void (button as HTMLElement).click();
-      return setMenu({
+      if (button) {
+        (button as HTMLElement).click();
+        // The provider takes over from here, and no values are filled, so there is nothing to submit.
+        return false;
+      }
+      setMenu({
         target,
         auto: false,
         state: 'note',
@@ -356,6 +360,7 @@ export default function Overlay() {
         at: Date.now(),
         revealed: true,
       });
+      return false;
     }
     // Ask the app to copy with this fill when there is no OTP field (setting + totp live in the app).
     const copyTotp = shouldRequestTotpCopy(!!target.otp || otpTargets().length > 0);
